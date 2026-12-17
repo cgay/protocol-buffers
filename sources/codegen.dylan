@@ -91,8 +91,8 @@ define function generate-dylan-code
                     direction: #"output",
                     if-exists: #"replace")
       let module-names = key-sequence(gen.exported-names);
-      format(stream, $library-template, library-name, library-name,
-             join(module-names, ",\n         "));
+      format(stream, $library-template, library-name,
+             join(module-names, ",\n         "), library-name);
     end;
     output-files := pair(library-file, output-files);
     // TODO: output should be conditional. not all callers will want it.
@@ -105,7 +105,7 @@ define function generate-dylan-code
                     if-exists: #"replace")
       format(stream, "Library: %s\nFiles: %s\n",
              library-name,
-             join(output-files, "\n       ", key: curry(as, <string>)));
+             join(output-files, "\n       ", key: locator-name));
     end;
     format-out("%s wrote %s\n", app-name(), lid-file);
     force-out();
@@ -455,22 +455,18 @@ define method emit-code
   export(gen, concat(getter, "-setter"));
   emit-comments(gen, field, indent: "  ");
   let file = *file-descriptor-proto*;
-  let bool-presence?
-    = (field.field-descriptor-proto-type-name = "bool"
-         & ~repeated-field?(field)
-         & field-has-presence?(file, field));
-  if (bool-presence?)
-    // A bool field with explicit presence can't use #f to mean "unset", so the
-    // slot holds $unset until the field is set, and the getter returns the
-    // field's default value in that case.
+  let unset-style? = unset-style-field?(file, message, field);
+  if (unset-style?)
+    // The slot holds $unset until the field is set, and the getter returns
+    // the field's default value in that case. See unset-style-field?.
     code(gen,
          """
-           slot %%%s :: type-union(<boolean>, <unset>),
+           slot %%%s :: type-union(%s, <unset>),
              init-value: $unset,
              init-keyword: %s:;
 
          """,
-         getter, init-keyword);
+         getter, base-type, init-keyword);
   else
     code(gen,
          """
@@ -481,59 +477,77 @@ define method emit-code
          """,
          getter, dylan-type-name, default-for-type, init-keyword);
   end;
-  let has-method
-    = if (field-has-presence?(file, field) & ~repeated-field?(field))
-        export(gen, sformat("has-%s?", getter));
-        if (bool-presence?)
-          let default = iff(field.field-descriptor-proto-default-value = "true", "#t", "#f");
-          method ()
-            code(gen,
-                 """
-                 define inline method %s
-                     (msg :: <%s>) => (value :: <boolean>)
-                   let v = msg.%%%s;
-                   if (v == $unset) %s else v end
-                 end method;
+  let class-name = concat("<", parent, ">");
+  let presence? = field-has-presence?(file, message, field);
+  if (presence?)
+    export(gen, sformat("has-%s?", getter));
+  end;
+  export(gen, sformat("clear-%s", getter));
+  method ()
+    if (unset-style?)
+      let default = default-value-expression(file, message, field)
+                      | iff(field.field-descriptor-proto-type-name = "bool", "#f",
+                            pb-error("bug: no default for %s", getter));
+      code(gen,
+           """
+           define inline method %s
+               (msg :: %s) => (value :: %s)
+             let v = msg.%%%s;
+             if (v == $unset) %s else v end
+           end method;
 
-                 define inline method %s-setter
-                     (value :: <boolean>, msg :: <%s>) => (value :: <boolean>)
-                   msg.%%%s := value
-                 end method;
+           define inline method %s-setter
+               (value :: %s, msg :: %s) => (value :: %s)
+             msg.%%%s := value
+           end method;
 
-                 define inline method has-%s?
-                     (msg :: <%s>) => (set? :: <boolean>)
-                   msg.%%%s ~== $unset
-                 end method;
+           define inline method has-%s?
+               (msg :: %s) => (set? :: <boolean>)
+             msg.%%%s ~== $unset
+           end method;
 
-
-                 """,
-                 getter, parent, getter, default,
-                 getter, parent, getter,
-                 getter, parent, getter);
-          end
-        else
-          method ()
-            code(gen,
-                 """
-                 define inline method has-%s?
-                     (msg :: <%s>) => (set? :: <boolean>)
-                   msg.%s ~== #f
-                 end method;
+           define inline method clear-%s
+               (msg :: %s) => ()
+             msg.%%%s := $unset;
+           end method;
 
 
-                 """,
-                 getter, parent, getter);
-          end
-        end
+           """,
+           getter, class-name, base-type, getter, default,
+           getter, base-type, class-name, base-type, getter,
+           getter, class-name, getter,
+           getter, class-name, getter);
+    else
+      if (presence?)
+        code(gen,
+             """
+             define inline method has-%s?
+                 (msg :: %s) => (set? :: <boolean>)
+               msg.%s ~== #f
+             end method;
+
+
+             """,
+             getter, class-name, getter);
       end;
-  if (field.field-descriptor-proto-label == $field-descriptor-proto-label-label-repeated)
-    // Repeated fields get an add-* method.
-    method ()
+      code(gen,
+           """
+           define inline method clear-%s
+               (msg :: %s) => ()
+             msg.%s := %s;
+           end method;
+
+
+           """,
+           getter, class-name, getter, default-for-type);
+    end;
+    if (repeated-field?(field))
+      // Repeated fields get an add-* method.
       export(gen, concat("add-", getter));
       code(gen,
            """
            define method add-%s
-               (msg :: <%s>, new :: %s) => (new :: %s)
+               (msg :: %s, new :: %s) => (new :: %s)
              let v = msg.%s;
              if (~v)
                v := make(<stretchy-vector>);
@@ -545,13 +559,88 @@ define method emit-code
 
 
            """,
-           getter, parent, base-type, base-type, getter,
+           getter, class-name, base-type, base-type, getter,
            getter, getter);
-    end
-  else
-    has-method
-  end
+    end;
+  end method
 end method;
+
+// Fields with explicit presence whose getter can't simply return #f when the
+// field is unset: bools, because #f is a valid value, and fields with an
+// explicit [default = ...], because the getter must return the default. The
+// slot for these fields holds $unset when the field is unset.
+define function unset-style-field?
+    (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
+     field :: <field-descriptor-proto>)
+ => (_ :: <bool>)
+  field-has-presence?(file, message, field)
+    & ~repeated-field?(field)
+    & (field.field-descriptor-proto-type-name = "bool"
+         | (field.field-descriptor-proto-default-value & #t))
+end function;
+
+// Return a Dylan expression for the declared [default = ...] value of
+// `field`, or #f if it has none.
+define function default-value-expression
+    (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
+     field :: <field-descriptor-proto>)
+ => (expression :: false-or(<string>))
+  let text = field.field-descriptor-proto-default-value;
+  let type = field.field-descriptor-proto-type-name;
+  text
+    & select (type by \=)
+        "int32", "int64", "uint32", "uint64", "sint32", "sint64",
+        "fixed32", "fixed64", "sfixed32", "sfixed64" =>
+          // Large 64-bit values aren't valid Dylan integer literals.
+          iff(text.size < 16, text, sformat("%%integer-default(%=)", text));
+        "bool" =>
+          iff(text = "true", "#t", "#f");
+        "double", "float" =>
+          let expression
+            = select (text by \=)
+                "inf" => "(1.0d0 / 0.0d0)";
+                "-inf" => "(-1.0d0 / 0.0d0)";
+                "nan" => "(0.0d0 / 0.0d0)";
+                otherwise => text;
+              end;
+          sformat("as(%s, %s)",
+                  iff(type = "float", "<single-float>", "<double-float>"),
+                  expression);
+        "string" =>
+          dylan-string-literal(text);
+        "bytes" =>
+          sformat("%%bytes-default(%s)", dylan-string-literal(text));
+        otherwise =>
+          let descriptor = name-lookup(type, file, message);
+          if (~instance?(descriptor, <enum-descriptor-proto>))
+            pb-error("invalid default value %= for field %s", text,
+                     field.field-descriptor-proto-name);
+          end;
+          let class-name = full-dylan-class-name(descriptor);
+          concat("$", dylan-name(text, parent: copy-seq(class-name, start: 1,
+                                                        end: class-name.size - 1)));
+      end select
+end function;
+
+// Return `s` as a Dylan string literal, escaping non-printing characters.
+define function dylan-string-literal (s :: <string>) => (literal :: <string>)
+  with-output-to-string (out)
+    write-element(out, '"');
+    for (ch in s)
+      let code = as(<int>, ch);
+      case
+        ch == '"' | ch == '\\' =>
+          write-element(out, '\\');
+          write-element(out, ch);
+        code < 32 | code > 126 =>
+          format(out, "\\<%x>", code);
+        otherwise =>
+          write-element(out, ch);
+      end;
+    end;
+    write-element(out, '"');
+  end
+end function;
 
 define method emit-code (gen :: <generator>, enum :: <enum-descriptor-proto>, #key parent)
   let camel-name = enum-descriptor-proto-name(enum);
@@ -689,12 +778,18 @@ define function dylan-slot-type
         "sfixed32" => values("<sfixed32>", "0");
         "sfixed64" => values("<sfixed64>", "0");
         "bool" => values("<boolean>", "#f");
-        "string" => values("<string>", "");
+        "string" => values("<string>", "\"\"");
         "bytes" => values("<byte-vector>", "make(<byte-vector>, size: 0)");
         otherwise =>
           let descriptor = name-lookup(camel-type, file, message);
           values(full-dylan-class-name(descriptor),
-                 "#f");
+                 if (instance?(descriptor, <enum-descriptor-proto>)
+                       & ~field-has-presence?(file, message, field))
+                   // Proto3 enum field with implicit presence.
+                   first-enum-value-constant(descriptor)
+                 else
+                   "#f"
+                 end);
       end select;
   if (label = $field-descriptor-proto-label-label-repeated)
     values("false-or(<stretchy-vector>)",
@@ -702,7 +797,7 @@ define function dylan-slot-type
            type-name)
   elseif (~member?(syntax, #["proto2", "proto3"], test: \=))
     pb-error("syntax %= is not yet supported", syntax);
-  elseif (field-has-presence?(file, field) | default = "#f")
+  elseif (field-has-presence?(file, message, field) | default = "#f")
     // Messages and enums always use #f for unset; so do all fields with
     // explicit presence except bool, which is handled specially by the caller.
     values(iff(camel-type = "bool",
@@ -722,15 +817,40 @@ end function;
 
 // Does `field` track whether it has been set (as opposed to only knowing
 // whether it has the default value)?  Messages and oneof members always do;
-// proto2 singular fields do; proto3 singular scalars only if marked optional.
+// proto2 singular fields do; proto3 singular scalars and enums only if marked
+// optional.
 define function field-has-presence?
-    (file :: <file-descriptor-proto>, field :: <field-descriptor-proto>)
+    (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
+     field :: <field-descriptor-proto>)
  => (_ :: <bool>)
   ~repeated-field?(field)
     & (file.file-descriptor-proto-syntax = "proto2"
          | field.field-descriptor-proto-proto3-optional
          | field.field-descriptor-proto-oneof-index
-         | ~scalar-type-name?(field.field-descriptor-proto-type-name))
+         | message-type-field?(file, message, field))
+end function;
+
+define function message-type-field?
+    (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
+     field :: <field-descriptor-proto>)
+ => (_ :: <bool>)
+  let type = field.field-descriptor-proto-type-name;
+  ~scalar-type-name?(type)
+    & instance?(name-lookup(type, file, message), <descriptor-proto>)
+end function;
+
+// The Dylan name of the constant for the first value of `enum`, which is the
+// default value of fields of that enum type that have no explicit default.
+define function first-enum-value-constant
+    (enum :: <enum-descriptor-proto>) => (name :: <string>)
+  let values = enum.enum-descriptor-proto-value;
+  if (~values | empty?(values))
+    pb-error("enum %s has no values", enum.enum-descriptor-proto-name);
+  end;
+  let class-name = full-dylan-class-name(enum);
+  concat("$", dylan-name(values[0].enum-value-descriptor-proto-name,
+                         parent: copy-seq(class-name, start: 1,
+                                          end: class-name.size - 1)))
 end function;
 
 define constant $scalar-type-names
@@ -1022,8 +1142,7 @@ define function emit-serialization-code
                end;
 
              """, getter, number, wire-type, writer);
-      field.field-descriptor-proto-type-name = "bool"
-        & field-has-presence?(file, field) =>
+      unset-style-field?(file, message, field) =>
         code(gen,
              """
                let v = msg.%%%s;
@@ -1034,7 +1153,7 @@ define function emit-serialization-code
 
              """, getter, number, wire-type, writer);
       otherwise =>
-        let test = iff(field-has-presence?(file, field),
+        let test = iff(field-has-presence?(file, message, field),
                        "v",
                        non-default-test(field, codec, "v"));
         code(gen,
@@ -1149,4 +1268,72 @@ define function emit-serialization-code
 
 
        """);
+  emit-required-field-checks(gen, message, message-name, fields);
+end function;
+
+// Emit a %collect-missing-fields method if the message has any required
+// fields or message-typed fields.
+define function emit-required-field-checks
+    (gen :: <generator>, message :: <descriptor-proto>, message-name :: <string>,
+     fields :: <seq>)
+ => ()
+  let file = *file-descriptor-proto*;
+  let required?
+    = method (field)
+        field.field-descriptor-proto-label = $field-descriptor-proto-label-label-required
+      end;
+  let message-field?
+    = method (field)
+        field-codec(file, message, field).codec-kind == #"message"
+      end;
+  if (any?(required?, fields) | any?(message-field?, fields))
+    code(gen,
+         """
+         define method %%collect-missing-fields
+             (msg :: <%s>, prefix :: <string>, missing :: <stretchy-vector>) => ()
+
+         """, message-name);
+    for (field in fields)
+      let getter = dylan-name(field.field-descriptor-proto-name, parent: message-name);
+      let name = field.field-descriptor-proto-name;
+      case
+        required?(field) =>
+          code(gen,
+               """
+                 if (~has-%s?(msg))
+                   add!(missing, concatenate(prefix, %=));
+                 end;
+
+               """, getter, name);
+        otherwise => #f;
+      end;
+      if (message-field?(field))
+        if (repeated-field?(field))
+          code(gen,
+               """
+                 for (e in msg.%s | #[], i from 0)
+                   %%collect-missing-fields
+                     (e, concatenate(prefix, %=, integer-to-string(i), "]."), missing);
+                 end;
+
+               """, getter, concat(name, "["));
+        else
+          code(gen,
+               """
+                 let v = msg.%s;
+                 if (v)
+                   %%collect-missing-fields(v, concatenate(prefix, %=), missing);
+                 end;
+
+               """, getter, concat(name, "."));
+        end;
+      end;
+    end for;
+    code(gen,
+         """
+         end method;
+
+
+         """);
+  end;
 end function;

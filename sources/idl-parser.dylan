@@ -259,8 +259,8 @@ define function parse-message-decl
       let text = token.token-text;
       select (token.token-value)
         #"repeated", #"optional", #"required" =>
-          if (syntax ~= $syntax-proto2)
-            parse-error("%= label not allowed in proto3 syntax file: %s", text, token);
+          if (syntax = $syntax-proto3 & token.token-value == #"required")
+            parse-error("required fields are not allowed in proto3: %s", token);
           end;
           add-descriptor-proto-field
             (message, parse-message-field(parser, syntax, label: token));
@@ -678,10 +678,7 @@ define function parse-field-options
   // Special handling for the two "pseudo options", default and json_name.
   let default = #f;
   let json-name = #f;
-  local method set-default (value :: <string>, ignore-options)
-          default := value;
-        end,
-        method set-json-name (value :: <string>, ignore-options)
+  local method set-json-name (value :: <string>, ignore-options)
           json-name := value;
         end,
         method parse-known (type :: <type>, setter :: <func>, #key use-string-rep?)
@@ -694,7 +691,10 @@ define function parse-field-options
   iterate loop ()
     select (token-text(peek-token(parser)) by \=)
       "ctype"           => parse-known(<field-options-ctype>, field-options-ctype-setter);
-      "default"         => parse-known(<string>, set-default, use-string-rep?: #t);
+      "default"         =>
+        consume-token(parser);   // discard the name token
+        expect-token(parser, "=");
+        default := default-value-string(consume-token(parser));
       "deprecated"      => parse-known(<bool>,   field-options-deprecated-setter);
       "json_name"       => parse-known(<string>, set-json-name);
       "jstype"          => parse-known(<field-options-js-type>, field-options-jstype-setter);
@@ -711,6 +711,35 @@ define function parse-field-options
     end;
   end iterate;
   values(options, default, json-name)
+end function;
+
+// Convert the value token of a [default = ...] field option to the string
+// stored in FieldDescriptorProto.default_value: decimal for integers, "inf",
+// "-inf" or "nan" for non-finite floats, the unescaped value for strings and
+// bytes, "true" or "false" for bools, and the value name for enums.
+define function default-value-string (token :: <token>) => (default :: <string>)
+  let value = token.token-value;
+  select (token by instance?)
+    <number-token> =>
+      if (instance?(value, <float>))
+        case
+          value ~= value => "nan";
+          value = 1.0d0 / 0.0d0 => "inf";
+          value = -1.0d0 / 0.0d0 => "-inf";
+          otherwise => float-to-string(value);
+        end
+      else
+        integer-to-decimal(value)
+      end;
+    <string-token> =>
+      value;
+    <boolean-token> =>
+      iff(value, "true", "false");
+    <identifier-token> =>
+      token.token-text;     // enum value name, or inf/nan
+    otherwise =>
+      parse-error("invalid default value: %=", token);
+  end
 end function;
 
 // Parse an uninterpreted (i.e., unrecognized by the protobuf spec) option from compact

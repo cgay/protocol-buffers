@@ -10,4 +10,5 @@ Files: test-suite-library.dylan
        descriptor-extras-tests.dylan
        api-tests.dylan
        interop-tests.dylan
+       message-tests.dylan
        test-suite-main.dylan

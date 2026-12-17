@@ -314,15 +314,15 @@ define function read-numeric-literal
       for (c in text)
         let i = as(<int>, c) - as(<int>, '0');
         i < 8 | die(c, "octal");
-        int := ash<<(int, 3) + i;
+        int := big-+(big-*(int, 8), i);
       end;
-      make(<number-token>, text: as(<string>, text), value: int * sign)
+      make(<number-token>, text: as(<string>, text), value: big-*(int, sign))
     end,
-    method calc-decimal-int () => (i :: <int>)
+    method calc-decimal-int () => (i :: <big-int>)
       for (c in text)
-        int := int * 10 + (as(<int>, c) - as(<int>, '0'))
+        int := big-+(big-*(int, 10), as(<int>, c) - as(<int>, '0'))
       end;
-      int := int * sign
+      int := big-*(int, sign)
     end,
     method float-token (ch) => (token :: <token>)
       token-terminator?(ch) | die(ch, "float");
@@ -391,14 +391,14 @@ define function read-numeric-literal
         #"hex" =>
           select (ch)
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
-              int := ash<<(int, 4) + (as(<int>, ch) - as(<int>, '0'));
+              int := big-+(big-*(int, 16), as(<int>, ch) - as(<int>, '0'));
             'a', 'b', 'c', 'd', 'e', 'f' =>
-              int := ash<<(int, 4) + (as(<int>, ch) - as(<int>, 'a') + 10);
+              int := big-+(big-*(int, 16), as(<int>, ch) - as(<int>, 'a') + 10);
             'A', 'B', 'C', 'D', 'E', 'F' =>
-              int := ash<<(int, 4) + (as(<int>, ch) - as(<int>, 'A') + 10);
+              int := big-+(big-*(int, 16), as(<int>, ch) - as(<int>, 'A') + 10);
             otherwise =>
               token-terminator?(ch) | die(ch, "hex");
-              make(<number-token>, text: as(<string>, text), value: int * sign);
+              make(<number-token>, text: as(<string>, text), value: big-*(int, sign));
           end;
         otherwise =>
           lex-error(lex, "unknown state in numeric literal parser: %s", state);

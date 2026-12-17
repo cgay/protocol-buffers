@@ -12,6 +12,11 @@ define module protocol-buffers
     // Serialization
     serialize-message,
     parse-message,
+    copy-message,
+    message=,
+    message-initialized?,
+    missing-required-fields,
+    <missing-required-fields-error>,
     <wire-format-error>,
 
     descriptor-name,

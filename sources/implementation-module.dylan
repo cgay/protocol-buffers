@@ -96,6 +96,7 @@ define module protocol-buffers-impl
     // Utilities
     camel-to-kebob,
     debug,
+    default-value-expression,
     dylan-class-name,
     dylan-name,
     parse-uninterpreted-option-name,

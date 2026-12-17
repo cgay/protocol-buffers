@@ -28,6 +28,9 @@ define module protocol-buffers-base-private
     // Used by generated serialization code.
     $unset,
     <unset>,
+    %collect-missing-fields,
+    %integer-default,
+    %bytes-default,
     %write-known-fields,
     %read-known-field,
     <wire-output>,

@@ -55,16 +55,18 @@ define function read-file-bytes (file :: <file-locator>) => (bytes :: <byte-vect
   end
 end function;
 
-// Run protoc on test-data/descriptor.proto with `mode` ("encode" or
+// Run protoc on `proto-file` (by default test-data/descriptor.proto) with `mode` ("encode" or
 // "decode") for message type `type`, reading `input` and writing `output`.
 // Returns protoc's exit code.
 define function run-protoc
     (mode :: <string>, type :: <string>,
-     input :: <file-locator>, output :: <file-locator>)
+     input :: <file-locator>, output :: <file-locator>,
+     #key proto-file = "descriptor.proto",
+          include-directory = test-data-directory())
  => (exit-code :: <int>)
-  let command = sformat("%s -I%s --%s=%s descriptor.proto < %s > %s",
-                        find-protoc(), test-data-directory(), mode, type,
-                        input, output);
+  let command = sformat("%s -I%s --%s=%s %s < %s > %s",
+                        find-protoc(), include-directory, mode, type,
+                        proto-file, input, output);
   let exit-code = run-application(command, under-shell?: #t);
   exit-code
 end function;
@@ -124,4 +126,68 @@ define test test-we-read-protoc-bytes (when: protoc-available?)
   assert-equal(bytes(0, 1, 255), option.uninterpreted-option-string-value);
   assert-equal("agg", option.uninterpreted-option-aggregate-value);
   assert-equal(their-bytes, serialize-message(option));
+end test;
+
+// Have protoc encode proto3 and proto2 messages from the generated test
+// library and check that we read the same values and re-serialize to
+// protoc's bytes.
+define test test-protoc-generated-messages (when: protoc-available?)
+  let dir = test-temp-directory();
+  let include = subdirectory-locator(test-data-directory(), "test-protos");
+  local method encode (type, proto-file, text-content) => (bytes)
+          let text = file-locator(dir, "in.txtpb");
+          let binary = file-locator(dir, "out.binpb");
+          with-open-file (stream = text, direction: #"output", if-exists: #"replace")
+            write(stream, text-content);
+          end;
+          assert-equal(0, run-protoc("encode", type, text, binary,
+                                     proto-file: proto-file,
+                                     include-directory: include));
+          read-file-bytes(binary)
+        end;
+  let their-bytes
+    = encode("pbtest3.Scalars", "scalars3.proto", """
+             i32: -7 i64: -9223372036854775808 u64: 18446744073709551615
+             s64: -3 d: 2.5 f: -0.5 b: true s: "str" by: "\\001\\002"
+             kind: KIND_A packed_ints: [1, 300, -1] kinds: [KIND_A, KIND_UNSPECIFIED]
+             strings: "x" strings: "" opt_i32: 0 opt_b: false
+             child { i32: 1 }
+
+             """);
+  let msg = parse-message(<scalars>, their-bytes);
+  assert-equal(-7, msg.scalars-i32);
+  assert-equal($min-int64, msg.scalars-i64);
+  assert-equal($max-uint64, msg.scalars-u64);
+  assert-equal(-3, msg.scalars-s64);
+  assert-equal(2.5d0, msg.scalars-d);
+  assert-equal(-0.5s0, msg.scalars-f);
+  assert-true(msg.scalars-b);
+  assert-equal("str", msg.scalars-s);
+  assert-equal(bytes(1, 2), msg.scalars-by);
+  assert-equal($kind-kind-a, msg.scalars-kind);
+  assert-equal(#[1, 300, -1], as(<vector>, msg.scalars-packed-ints));
+  assert-equal(vector($kind-kind-a, $kind-kind-unspecified),
+               as(<vector>, msg.scalars-kinds));
+  assert-equal(#["x", ""], as(<vector>, msg.scalars-strings));
+  assert-true(has-scalars-opt-i32?(msg));
+  assert-equal(0, msg.scalars-opt-i32);
+  assert-true(has-scalars-opt-b?(msg));
+  assert-false(msg.scalars-opt-b);
+  assert-equal(1, msg.scalars-child.scalars-i32);
+  assert-equal(their-bytes, serialize-message(msg));
+
+  let their-bytes
+    = encode("pbtest2.Defaults", "defaults2.proto", """
+             d_int32: -45 d_uint64: 7 d_color: GREEN d_bool: false
+
+             """);
+  let msg = parse-message(<defaults>, their-bytes);
+  assert-true(has-defaults-d-int32?(msg), "set to its default value");
+  assert-equal(-45, msg.defaults-d-int32);
+  assert-equal(7, msg.defaults-d-uint64);
+  assert-true(has-defaults-d-color?(msg));
+  assert-true(has-defaults-d-bool?(msg));
+  assert-false(msg.defaults-d-bool);
+  assert-false(has-defaults-d-string?(msg));
+  assert-equal(their-bytes, serialize-message(msg));
 end test;

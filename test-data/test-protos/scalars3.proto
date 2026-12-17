@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package pbtest3;
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  KIND_A = 1;
+}
+
+// Proto3 fields without explicit presence, plus a few with it.
+message Scalars {
+  int32 i32 = 1;
+  int64 i64 = 2;
+  uint64 u64 = 3;
+  sint64 s64 = 4;
+  double d = 5;
+  float f = 6;
+  bool b = 7;
+  string s = 8;
+  bytes by = 9;
+  Kind kind = 10;
+  repeated int32 packed_ints = 11;
+  repeated Kind kinds = 12;
+  repeated string strings = 13;
+  optional int32 opt_i32 = 14;
+  optional bool opt_b = 15;
+  Scalars child = 16;
+}

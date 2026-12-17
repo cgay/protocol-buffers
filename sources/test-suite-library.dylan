@@ -9,6 +9,7 @@ define library protocol-buffers-test-suite
   use system;
 
   // Libraries from package dependencies
+  use pb-test-protos;            // generated from test-data/test-protos
   use protocol-buffers;
   use strings;
   use testworks;
@@ -18,6 +19,8 @@ end library;
 define module protocol-buffers-test-suite
   // Our own modules.
   use google-protobuf;          // generated from descriptor.proto
+  use pbtest2;                  // generated from test-protos/defaults2.proto
+  use pbtest3;                  // generated from test-protos/scalars3.proto
   use protocol-buffers;
   use protocol-buffers-impl;
   use protocol-buffers-codegen-support;

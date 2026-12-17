@@ -34,3 +34,26 @@ define function debug (format-string, #rest format-args) => ()
     force-err();
   end;
 end function;
+
+// Return the decimal representation of `n`, which may be a generic-arithmetic
+// integer. (format's %d prints large integers in hex.)
+define function integer-to-decimal
+    (n :: <big-int>) => (s :: <string>)
+  if (instance?(n, <int>))
+    integer-to-string(n)
+  else
+    let negative? = n < 0;
+    let digits = make(<vector*>);
+    iterate loop (n :: <big-int> = iff(negative?, big--(0, n), n))
+      let (quotient, remainder) = big-truncate/(n, 10);
+      add!(digits, as(<char>, as(<int>, '0') + remainder));
+      if (~zero?(quotient))
+        loop(quotient)
+      end;
+    end;
+    if (negative?)
+      add!(digits, '-');
+    end;
+    as(<string>, reverse!(digits))
+  end
+end function;

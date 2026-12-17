@@ -1,0 +1,36 @@
+syntax = "proto2";
+
+package pbtest2;
+
+enum Color {
+  RED = 0;
+  GREEN = 1;
+  BLUE = 2;
+}
+
+// Every scalar type with a [default = ...] value.
+message Defaults {
+  optional int32    d_int32    = 1  [default = -45];
+  optional int64    d_int64    = 2  [default = -9223372036854775808];
+  optional uint32   d_uint32   = 3  [default = 0xFFFFFFFF];
+  optional uint64   d_uint64   = 4  [default = 0xFFFFFFFFFFFFFFFF];
+  optional sint32   d_sint32   = 5  [default = -46];
+  optional sint64   d_sint64   = 6  [default = 47];
+  optional fixed32  d_fixed32  = 7  [default = 48];
+  optional fixed64  d_fixed64  = 8  [default = 49];
+  optional sfixed32 d_sfixed32 = 9  [default = -50];
+  optional sfixed64 d_sfixed64 = 10 [default = -51];
+  optional float    d_float    = 11 [default = 51.5];
+  optional double   d_double   = 12 [default = -inf];
+  optional bool     d_bool     = 13 [default = true];
+  optional string   d_string   = 14 [default = "hello \"world\"\n"];
+  optional bytes    d_bytes    = 15 [default = "\0\001\xfe"];
+  optional Color    d_color    = 16 [default = GREEN];
+  optional int32    no_default = 17;
+}
+
+message Required {
+  required int32 id = 1;
+  optional Required child = 2;
+  repeated Required children = 3;
+}
