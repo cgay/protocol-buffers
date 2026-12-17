@@ -1,0 +1,30 @@
+name: build-and-test
+
+on:
+  push:
+    # all branches
+  pull_request:
+    branches:
+      - main
+
+  # This enables the Run Workflow button on the Actions tab.
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dylan-lang/install-opendylan@v3
+      - uses: actions/checkout@v4
+
+      - name: Download dependencies
+        run: deft update
+
+      - name: Build protocol-buffers-test-suite
+        run: deft build protocol-buffers-test-suite
+
+      - name: Build pbgen and pblex
+        run: deft build pbgen pblex
+
+      - name: Run protocol-buffers-test-suite
+        run: _build/bin/protocol-buffers-test-suite
