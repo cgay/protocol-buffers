@@ -9,17 +9,20 @@ define module protocol-buffers
   create
     <protocol-buffer-error>,
 
+    // Serialization
+    serialize-message,
+    parse-message,
+    <wire-format-error>,
+
     descriptor-name,
     find-descriptor,
 
     enum-name-to-enum,
     enum-name-to-value,
-    enum-value,
     // TODO: currently exported from protocol-buffers-codegen-support but
     // should be exported here instead, after moving descriptor-name methods
     // out of the google-protobuf module.
     //enum-value-name,
-    enum-value-to-enum,
     enum-value-to-name,
 
     // Code generator

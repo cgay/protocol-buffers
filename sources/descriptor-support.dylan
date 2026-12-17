@@ -57,32 +57,132 @@ define open generic descriptor-name
 
 // Superclass of all generated protocol buffer messages.
 define open abstract class <protocol-buffer-message> (<protocol-buffer-object>)
-
-  // Rather than allocating a slot for each `bool` field use one bit vector.
-  // TODO: Once this is implemented, document what are the offsets here.
-  slot %boolean-field-bits :: false-or(<bit-vector>);
-
-  // Wire format bytes for fields that we didn't recognize during
-  // deserialization, retained here so that they may be emitted if the proto is
-  // re-serialized.
-  slot %unrecognized-field-bytes :: false-or(<byte-vector>);
-
-  // For proto2 we need to track whether a field has been explicitly set, so
-  // that it may be distinguished from the field having the default value.  I
-  // need to verify this in the spec, but I believe if it has been explicitly
-  // set to the default value the value IS written during serialization and in
-  // proto3 the default value is never written on the wire.
-  //
-  // TODO: have <proto2-message> and <proto3-message>?
-  slot %field-is-set :: <bit-vector>;
+  // Wire format bytes (tags included) for fields that we didn't recognize
+  // during deserialization, retained here so that they may be emitted if the
+  // message is re-serialized.
+  slot %unrecognized-field-bytes :: false-or(<byte-vector>) = #f;
 end class;
 
-// TODO: Not implemented yet.
-ignore(%boolean-field-bits,
-       %boolean-field-bits-setter,
-       %unrecognized-field-bytes,
-       %unrecognized-field-bytes-setter,
-       %field-is-set, %field-is-set-setter);
+// The value of an unset field that has explicit presence but whose Dylan type
+// can't use #f to mean "unset", i.e., bool fields.
+define class <unset> (<object>) end;
+define constant $unset :: <unset> = make(<unset>);
+
+// Generated code defines a method on this for each message class, writing all
+// known fields in field-number order.
+define open generic %write-known-fields
+    (message :: <protocol-buffer-message>, out :: <wire-output>) => ();
+
+// Generated code defines a method on this for each message class. It reads
+// the value of field `field-number` (whose tag has already been read) and
+// returns #t, or returns #f if the field isn't known. If it returns #f the
+// caller treats the field as unknown, even if the method read part of it.
+define open generic %read-known-field
+    (message :: <protocol-buffer-message>, in :: <wire-input>,
+     field-number :: <int>, wire-type :: <int>)
+ => (handled? :: <bool>);
+
+define method %write-known-fields
+    (message :: <protocol-buffer-message>, out :: <wire-output>) => ()
+end method;
+
+define method %read-known-field
+    (message :: <protocol-buffer-message>, in :: <wire-input>,
+     field-number :: <int>, wire-type :: <int>)
+ => (handled? :: <bool>)
+  #f
+end method;
+
+// Write all fields of `message`, known and unknown, to `out`.
+define function write-message-fields
+    (message :: <protocol-buffer-message>, out :: <wire-output>) => ()
+  %write-known-fields(message, out);
+  let unknown = message.%unrecognized-field-bytes;
+  if (unknown)
+    write-bytes(out, unknown);
+  end;
+end function;
+
+// Read fields from `in` into `message` until the input limit is reached or,
+// if `group` is a field number, until the matching end-group tag.
+define function read-message-fields
+    (message :: <protocol-buffer-message>, in :: <wire-input>,
+     #key group :: false-or(<int>))
+ => ()
+  iterate loop ()
+    let tag-start = in.wire-input-position;
+    let (field-number, wire-type) = read-tag(in);
+    case
+      ~field-number =>
+        if (group)
+          wire-error("unterminated group for field %d", group);
+        end;
+      wire-type == $wire-type-egroup =>
+        if (field-number ~== group)
+          wire-error("unexpected end-group tag for field %d", field-number);
+        end;
+      otherwise =>
+        let value-start = in.wire-input-position;
+        if (~%read-known-field(message, in, field-number, wire-type))
+          in.wire-input-position := value-start;
+          skip-field(in, field-number, wire-type);
+          add-unrecognized-field-bytes(message, in.wire-input-bytes,
+                                       tag-start, in.wire-input-position);
+        end;
+        loop();
+    end case;
+  end iterate;
+end function;
+
+define function add-unrecognized-field-bytes
+    (message :: <protocol-buffer-message>, bytes :: <byte-vector>,
+     start :: <int>, _end :: <int>) => ()
+  let old = message.%unrecognized-field-bytes;
+  let old-size = iff(old, old.size, 0);
+  let new = make(<byte-vector>, size: old-size + _end - start);
+  if (old)
+    copy-bytes(new, 0, old, 0, old-size);
+  end;
+  copy-bytes(new, old-size, bytes, start, _end - start);
+  message.%unrecognized-field-bytes := new;
+end function;
+
+// Exported
+//
+// Serialize `message` to the protobuf binary wire format.
+define function serialize-message
+    (message :: <protocol-buffer-message>) => (bytes :: <byte-vector>)
+  let out = make(<wire-output>);
+  write-message-fields(message, out);
+  wire-output-contents(out)
+end function;
+
+// Exported
+//
+// Parse `bytes` (protobuf binary wire format) into a new instance of `class`,
+// or merge them into `class` if it is a message instance rather than a class.
+// Fields that are already set are overwritten (singular scalars), merged
+// (singular messages), or appended to (repeated fields), per the protobuf
+// spec.
+define generic parse-message
+    (class-or-message, bytes :: <byte-vector>, #key start, end: _end)
+ => (message :: <protocol-buffer-message>);
+
+define method parse-message
+    (class :: subclass(<protocol-buffer-message>), bytes :: <byte-vector>,
+     #key start :: <int> = 0, end: _end :: false-or(<int>))
+ => (message :: <protocol-buffer-message>)
+  parse-message(make(class), bytes, start: start, end: _end)
+end method;
+
+define method parse-message
+    (message :: <protocol-buffer-message>, bytes :: <byte-vector>,
+     #key start :: <int> = 0, end: _end :: false-or(<int>))
+ => (message :: <protocol-buffer-message>)
+  let in = make(<wire-input>, bytes: bytes, start: start, end: _end | bytes.size);
+  read-message-fields(message, in);
+  message
+end method;
 
 //
 // Enums
@@ -106,12 +206,16 @@ define method make
  => (enum :: <protocol-buffer-enum>)
   let enum = next-method();
 
-  let name2value = element($enum-mappings-name2value, class, default: #f);
-  if (~name2value)
-    name2value := make(<string-table>);
-    $enum-mappings-name2value[class] := name2value;
+  // Unknown values (see enum-value-or-unknown) have an empty name and aren't
+  // registered by name.
+  if (~empty?(name))
+    let name2value = element($enum-mappings-name2value, class, default: #f);
+    if (~name2value)
+      name2value := make(<string-table>);
+      $enum-mappings-name2value[class] := name2value;
+    end;
+    name2value[name] := enum;
   end;
-  name2value[name] := enum;
 
   let value2name = element($enum-mappings-value2name, class, default: #f);
   if (~value2name)
@@ -137,6 +241,16 @@ define function enum-value-to-enum
   let value2name = element($enum-mappings-value2name, class, default: #f)
     | pb-error("%= does not name a generated protocol buffer enum class", class);
   element(value2name, value, default: #f)
+end function;
+
+// Return the enum instance for `value`, creating an instance with an empty
+// name if `value` isn't one of the values defined in the .proto file. Open
+// enums (proto3) must preserve unknown values.
+define function enum-value-or-unknown
+    (class :: subclass(<protocol-buffer-enum>), value :: <int32>)
+ => (enum :: <protocol-buffer-enum>)
+  enum-value-to-enum(class, value)
+    | make(class, name: "", value: value)
 end function;
 
 define function enum-name-to-value
@@ -184,8 +298,6 @@ end enum-class;
 
 ignore($scalar-type-instances);
 
-// A type to clarify when something is used as an index into a sequence.
-define constant <index> = <uint64>;
 
 
 //

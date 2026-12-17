@@ -148,7 +148,7 @@ define function parse-file-descriptor
           parse-file-option(parser, options);
         #"message" =>
           let package = file-descriptor-proto-package(file);
-          let message = parse-message(parser, file, list(package), token);
+          let message = parse-message-decl(parser, file, list(package), token);
           add-file-descriptor-proto-message-type(file, message);
         #"enum" =>
           add-file-descriptor-proto-enum-type(file, parse-enum(parser, #(), token));
@@ -241,7 +241,7 @@ define function parse-option-value
 end function;
 
 // The "message" token has just been consumed, at file level or nested in another message.
-define function parse-message
+define function parse-message-decl
     (parser :: <parser>, file :: <file-descriptor-proto>, parent-path :: <list>,
      message-token :: <token>)
  => (msg :: <descriptor-proto>)
@@ -287,7 +287,7 @@ define function parse-message
           parse-reserved-spec(parser, message);
         #"message" =>
           add-descriptor-proto-nested-type
-            (message, parse-message(parser, file, name-path, token));
+            (message, parse-message-decl(parser, file, name-path, token));
         #"enum" =>
           add-descriptor-proto-enum-type
             (message, parse-enum(parser, name-path, token));

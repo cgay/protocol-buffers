@@ -18,3 +18,11 @@ define constant <uint32> = limited(<int>, min: 0, max: $max-uint32);
 // uint64 values.
 define constant <int64> = <big-int>;
 define constant <uint64> = <big-int>;
+
+// Aliases so that generated code can name a slot type after the proto type.
+define constant <sint32> = <int32>;
+define constant <sfixed32> = <int32>;
+define constant <fixed32> = <uint32>;
+define constant <sint64> = <int64>;
+define constant <sfixed64> = <int64>;
+define constant <fixed64> = <uint64>;

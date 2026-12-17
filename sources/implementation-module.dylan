@@ -12,7 +12,10 @@ define module protocol-buffers-impl
 
   use bit-vector;
   use byte-vector,
-    import: { <byte>, <byte-vector> };
+    import: { <byte>, <byte-vector>, copy-bytes };
+  use dylan-extensions,
+    import: { decode-single-float, encode-single-float,
+              decode-double-float, encode-double-float };
   use date;
   use file-system;
   use format,
@@ -25,7 +28,7 @@ define module protocol-buffers-impl
               <integer> => <big-int> };
   use locators;
   use machine-words,
-    import: { $machine-word-size };
+    import: { $machine-word-size, <machine-word> };
   use print;                    // print[ing]-object
   use standard-io;
   use streams;
@@ -43,19 +46,15 @@ define module protocol-buffers-impl
     $max-uint64,
     $min-int32,
     $min-int64,
-    $wire-type-i32,
-    $wire-type-i64,
-    $wire-type-len,
-    $wire-type-sgroup,
-    $wire-type-egroup,
-    $wire-type-varint,
-    decode-int32,
-    decode-uint32,
-    decode-varint,
-    encode-int32,
-    encode-uint32,
-    encode-varint,
+    $two^64,
     make-wire-tag,
+    read-tag,
+    read-varint,
+    wire-output-contents,
+    wire-input-position,
+    write-varint,
+    zigzag-decode-32,
+    zigzag-decode-64,
     zigzag-encode-32,
     zigzag-encode-64,
 
@@ -91,7 +90,7 @@ define module protocol-buffers-impl
     parse-file,
     parse-file-stream,
     parse-file-descriptor,
-    parse-message,
+    parse-message-decl,
     parse-uninterpreted-option-name,
 
     // Utilities

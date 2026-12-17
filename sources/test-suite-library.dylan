@@ -3,7 +3,7 @@ Module: dylan-user
 define library protocol-buffers-test-suite
   // Libraries from Open Dylan
   use big-integers;
-  use common-dylan, import: { threads };
+  use common-dylan, import: { byte-vector, threads };
   use generic-arithmetic;
   use io;
   use system;
@@ -20,6 +20,7 @@ define module protocol-buffers-test-suite
   use google-protobuf;          // generated from descriptor.proto
   use protocol-buffers;
   use protocol-buffers-impl;
+  use protocol-buffers-codegen-support;
 
   // Modules from Open Dylan
   use file-system;
@@ -36,6 +37,7 @@ define module protocol-buffers-test-suite
   use standard-io;
   use streams;
   use threads;
+  use byte-vector, import: { <byte-vector> };
 
   // Modules from package dependencies
   use strings;

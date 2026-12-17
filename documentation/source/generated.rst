@@ -342,12 +342,58 @@ But notice that when passing initargs there is no possibility of conflict so
 simply ``email:`` will work. This is because protobuf messages are Plain Old Data
 objects and do not inherit from other message types.
 
-To write/read a ``Person`` to/from a byte buffer or binary stream:
+Serialization
+=============
+
+To convert a message to and from the protobuf binary wire format use
+:func:`serialize-message` and :func:`parse-message`:
 
 .. code-block:: dylan
 
-   let person = decode(<person>, buffer-or-stream);
-   let nbytes = encode(person, buffer-or-stream);
+   let bytes :: <byte-vector> = serialize-message(person);
+   let person = parse-message(<person>, bytes);
+
+If the first argument to :func:`parse-message` is a message instance rather
+than a class, the bytes are merged into that message: singular scalar fields
+are overwritten, singular message fields are merged recursively, and repeated
+fields are appended to. Optional ``start:`` and ``end:`` keyword arguments
+select part of the byte vector.
+
+Malformed input signals :class:`<wire-format-error>`, a subclass of
+:class:`<protocol-buffer-error>`.
+
+Fields that are not recognized when parsing are retained and written again by
+:func:`serialize-message`, so a message can pass through a program built with
+an older ``.proto`` file without losing data.
+
+Field Presence
+--------------
+
+Fields with explicit presence (all proto2 singular fields, proto3 fields marked
+``optional``, oneof members, and message-typed fields) get a ``has-*?``
+predicate, for example ``has-person-name?``. For these fields the getter
+returns :drm:`#f` when the field is unset, except for ``bool`` fields, whose
+getter returns the field's default value (normally :drm:`#f`) so that
+``has-*?`` is the only way to tell "unset" from "set to false".
+
+Fields without explicit presence (proto3 scalars not marked ``optional``) are
+written only when they differ from their default value.
+
+64-bit Integers
+---------------
+
+``int64``, ``uint64``, ``sint64``, ``fixed64`` and ``sfixed64`` values are
+generic-arithmetic integers (from the ``generic-arithmetic`` and
+``big-integers`` libraries) so that the full 64-bit range can be represented.
+Small values are ordinary Dylan integers.
+
+Enums
+-----
+
+When parsing a proto3 enum field, a value that isn't defined in the ``.proto``
+file is kept as an enum instance with that value and an empty name (see
+:func:`enum-value-or-unknown`), as required for open enums. In proto2 such a
+value is treated as an unknown field.
 
 To write/read a ``Person`` to/from a Text Format stream:
 

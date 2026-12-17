@@ -176,6 +176,9 @@ define function emit-module-file
     format(stream, $module-template,
            gen.module-to-package[module-name],
            module-name,
+           // Introspection code refers to descriptor classes. The
+           // google-protobuf module defines them itself.
+           iff(module-name = "google-protobuf", "", "  use google-protobuf;\n"),
            join(map(curry(concat, "    "),
                     names),
                 ",\n"),
@@ -277,6 +280,7 @@ define method emit-code (gen :: <generator>, message :: <descriptor-proto>, #key
   for (thunk in after-class-def)
     thunk()
   end;
+  emit-serialization-code(gen, message, full-name);
 
   for (enum in descriptor-proto-enum-type(message) | #[])
     emit-code(gen, enum, parent: full-name);
@@ -450,14 +454,78 @@ define method emit-code
   export(gen, getter);
   export(gen, concat(getter, "-setter"));
   emit-comments(gen, field, indent: "  ");
-  code(gen,
-       """
-         slot %s :: %s,
-           init-value: %s,
-           init-keyword: %s:;
+  let file = *file-descriptor-proto*;
+  let bool-presence?
+    = (field.field-descriptor-proto-type-name = "bool"
+         & ~repeated-field?(field)
+         & field-has-presence?(file, field));
+  if (bool-presence?)
+    // A bool field with explicit presence can't use #f to mean "unset", so the
+    // slot holds $unset until the field is set, and the getter returns the
+    // field's default value in that case.
+    code(gen,
+         """
+           slot %%%s :: type-union(<boolean>, <unset>),
+             init-value: $unset,
+             init-keyword: %s:;
 
-       """,
-       getter, dylan-type-name, default-for-type, init-keyword);
+         """,
+         getter, init-keyword);
+  else
+    code(gen,
+         """
+           slot %s :: %s,
+             init-value: %s,
+             init-keyword: %s:;
+
+         """,
+         getter, dylan-type-name, default-for-type, init-keyword);
+  end;
+  let has-method
+    = if (field-has-presence?(file, field) & ~repeated-field?(field))
+        export(gen, sformat("has-%s?", getter));
+        if (bool-presence?)
+          let default = iff(field.field-descriptor-proto-default-value = "true", "#t", "#f");
+          method ()
+            code(gen,
+                 """
+                 define inline method %s
+                     (msg :: <%s>) => (value :: <boolean>)
+                   let v = msg.%%%s;
+                   if (v == $unset) %s else v end
+                 end method;
+
+                 define inline method %s-setter
+                     (value :: <boolean>, msg :: <%s>) => (value :: <boolean>)
+                   msg.%%%s := value
+                 end method;
+
+                 define inline method has-%s?
+                     (msg :: <%s>) => (set? :: <boolean>)
+                   msg.%%%s ~== $unset
+                 end method;
+
+
+                 """,
+                 getter, parent, getter, default,
+                 getter, parent, getter,
+                 getter, parent, getter);
+          end
+        else
+          method ()
+            code(gen,
+                 """
+                 define inline method has-%s?
+                     (msg :: <%s>) => (set? :: <boolean>)
+                   msg.%s ~== #f
+                 end method;
+
+
+                 """,
+                 getter, parent, getter);
+          end
+        end
+      end;
   if (field.field-descriptor-proto-label == $field-descriptor-proto-label-label-repeated)
     // Repeated fields get an add-* method.
     method ()
@@ -480,6 +548,8 @@ define method emit-code
            getter, parent, base-type, base-type, getter,
            getter, getter);
     end
+  else
+    has-method
   end
 end method;
 
@@ -551,8 +621,9 @@ define constant $module-template
 """
 define module %s
   use common-dylan;
+  use byte-vector, import: { <byte-vector> };
   use protocol-buffers-codegen-support;
-
+%s
   export
 %s;
 end module %s;
@@ -629,20 +700,45 @@ define function dylan-slot-type
     values("false-or(<stretchy-vector>)",
            "#f",
            type-name)
+  elseif (~member?(syntax, #["proto2", "proto3"], test: \=))
+    pb-error("syntax %= is not yet supported", syntax);
+  elseif (field-has-presence?(file, field) | default = "#f")
+    // Messages and enums always use #f for unset; so do all fields with
+    // explicit presence except bool, which is handled specially by the caller.
+    values(iff(camel-type = "bool",
+               "<boolean>",
+               sformat("false-or(%s)", type-name)),
+           "#f",
+           type-name)
   else
-    select (syntax by \=)
-      "proto2" =>
-        values(iff(camel-type = "bool",
-                   "<boolean>",
-                   sformat("false-or(%s)", type-name)),
-               "#f",
-               type-name);
-      "proto3" =>
-        values(type-name, default);
-      otherwise =>
-        pb-error("syntax %= is not yet supported", syntax);
-    end select
+    values(type-name, default, type-name)
   end
+end function;
+
+define function repeated-field?
+    (field :: <field-descriptor-proto>) => (_ :: <bool>)
+  field.field-descriptor-proto-label = $field-descriptor-proto-label-label-repeated
+end function;
+
+// Does `field` track whether it has been set (as opposed to only knowing
+// whether it has the default value)?  Messages and oneof members always do;
+// proto2 singular fields do; proto3 singular scalars only if marked optional.
+define function field-has-presence?
+    (file :: <file-descriptor-proto>, field :: <field-descriptor-proto>)
+ => (_ :: <bool>)
+  ~repeated-field?(field)
+    & (file.file-descriptor-proto-syntax = "proto2"
+         | field.field-descriptor-proto-proto3-optional
+         | field.field-descriptor-proto-oneof-index
+         | ~scalar-type-name?(field.field-descriptor-proto-type-name))
+end function;
+
+define constant $scalar-type-names
+  = #["double", "float", "int32", "int64", "uint32", "uint64", "sint32", "sint64",
+      "fixed32", "fixed64", "sfixed32", "sfixed64", "bool", "string", "bytes"];
+
+define function scalar-type-name? (name :: <string>) => (_ :: <bool>)
+  member?(name, $scalar-type-names, test: \=)
 end function;
 
 // Determine the Dylan name of the descriptor by following its path to the
@@ -781,3 +877,276 @@ define function camel-to-kebob (camel :: <string>) => (kebob :: <string>)
     end iterate
   end
 end function camel-to-kebob;
+
+
+//
+// Serialization code
+//
+
+// Information needed to encode or decode one field.
+define class <field-codec> (<object>)
+  constant slot codec-kind :: <symbol>,  // #"scalar", #"enum", #"message"
+    required-init-keyword: kind:;
+  constant slot codec-wire-type :: <string>,
+    required-init-keyword: wire-type:;
+  // Name of the write-* function, or #f for messages.
+  constant slot codec-writer :: <string>,
+    required-init-keyword: writer:;
+  // Name of the read-* function.
+  constant slot codec-reader :: <string>,
+    required-init-keyword: reader:;
+  // Dylan class name for messages and enums, else #f.
+  constant slot codec-class :: false-or(<string>) = #f,
+    init-keyword: class:;
+end class;
+
+define function scalar-codec
+    (wire-type :: <string>, name :: <string>) => (codec :: <field-codec>)
+  make(<field-codec>,
+       kind: #"scalar",
+       wire-type: wire-type,
+       writer: concat("write-", name),
+       reader: concat("read-", name))
+end function;
+
+define function field-codec
+    (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
+     field :: <field-descriptor-proto>)
+ => (codec :: <field-codec>)
+  let type = field.field-descriptor-proto-type-name;
+  select (type by \=)
+    "int32", "int64", "uint32", "uint64", "sint32", "sint64", "bool" =>
+      scalar-codec("$wire-type-varint", type);
+    "fixed64", "sfixed64", "double" =>
+      scalar-codec("$wire-type-i64", type);
+    "fixed32", "sfixed32", "float" =>
+      scalar-codec("$wire-type-i32", type);
+    "string" =>
+      scalar-codec("$wire-type-len", "string");
+    "bytes" =>
+      scalar-codec("$wire-type-len", "bytes-field");
+    otherwise =>
+      let descriptor = name-lookup(type, file, message);
+      let class-name = full-dylan-class-name(descriptor);
+      if (instance?(descriptor, <enum-descriptor-proto>))
+        make(<field-codec>,
+             kind: #"enum",
+             wire-type: "$wire-type-varint",
+             writer: "write-enum",
+             reader: "read-int32",
+             class: class-name)
+      else
+        make(<field-codec>,
+             kind: #"message",
+             wire-type: "$wire-type-len",
+             writer: "write-message",
+             reader: "read-message",
+             class: class-name)
+      end;
+  end select
+end function;
+
+define function packed-field?
+    (file :: <file-descriptor-proto>, field :: <field-descriptor-proto>,
+     codec :: <field-codec>)
+ => (_ :: <bool>)
+  repeated-field?(field)
+    & codec.codec-wire-type ~= "$wire-type-len"
+    & codec.codec-kind ~== #"message"
+    & begin
+        let options = field.field-descriptor-proto-options;
+        let packed? = options & field-options-packed(options);
+        // TODO: proto3 should honor an explicit [packed = false].
+        packed? | file.file-descriptor-proto-syntax = "proto3"
+      end
+end function;
+
+// An expression that is true if `var`, the value of a proto3 field without
+// explicit presence, is not the default value and therefore should be
+// written.
+define function non-default-test
+    (field :: <field-descriptor-proto>, codec :: <field-codec>, var :: <string>)
+ => (code :: <string>)
+  select (field.field-descriptor-proto-type-name by \=)
+    "bool" => var;
+    "string", "bytes" => sformat("~empty?(%s)", var);
+    "double", "float" => sformat("~zero?(%s)", var);
+    otherwise =>
+      select (codec.codec-kind)
+        #"enum" => sformat("%s & %s.enum-value ~== 0", var, var);
+        #"message" => var;
+        otherwise => sformat("~zero?(%s)", var);
+      end;
+  end
+end function;
+
+define function emit-serialization-code
+    (gen :: <generator>, message :: <descriptor-proto>, message-name :: <string>) => ()
+  let file = *file-descriptor-proto*;
+  let class-name = concat("<", message-name, ">");
+  let fields = sort(as(<vector>, message.descriptor-proto-field | #[]),
+                    test: method (f1, f2)
+                            f1.field-descriptor-proto-number
+                              < f2.field-descriptor-proto-number
+                          end);
+
+  // Writer
+  code(gen,
+       """
+       define method %%write-known-fields
+           (msg :: %s, out :: <wire-output>) => ()
+
+       """, class-name);
+  for (field in fields)
+    let codec = field-codec(file, message, field);
+    let getter = dylan-name(field.field-descriptor-proto-name, parent: message-name);
+    let number = field.field-descriptor-proto-number;
+    let wire-type = codec.codec-wire-type;
+    let writer = codec.codec-writer;
+    case
+      packed-field?(file, field, codec) =>
+        code(gen,
+             """
+               let v = msg.%s;
+               if (v)
+                 write-packed(out, %d, v, %s);
+               end;
+
+             """, getter, number, writer);
+      repeated-field?(field) =>
+        code(gen,
+             """
+               for (e in msg.%s | #[])
+                 write-tag(out, %d, %s);
+                 %s(out, e);
+               end;
+
+             """, getter, number, wire-type, writer);
+      field.field-descriptor-proto-type-name = "bool"
+        & field-has-presence?(file, field) =>
+        code(gen,
+             """
+               let v = msg.%%%s;
+               if (v ~== $unset)
+                 write-tag(out, %d, %s);
+                 %s(out, v);
+               end;
+
+             """, getter, number, wire-type, writer);
+      otherwise =>
+        let test = iff(field-has-presence?(file, field),
+                       "v",
+                       non-default-test(field, codec, "v"));
+        code(gen,
+             """
+               let v = msg.%s;
+               if (%s)
+                 write-tag(out, %d, %s);
+                 %s(out, v);
+               end;
+
+             """, getter, test, number, wire-type, writer);
+    end case;
+  end for;
+  code(gen,
+       """
+       end method;
+
+
+       """);
+
+  // Reader
+  code(gen,
+       """
+       define method %%read-known-field
+           (msg :: %s, in :: <wire-input>, field-number :: <integer>,
+            wire-type :: <integer>)
+        => (handled? :: <boolean>)
+         select (field-number)
+
+       """, class-name);
+  let proto2? = file.file-descriptor-proto-syntax = "proto2";
+  for (field in fields)
+    let codec = field-codec(file, message, field);
+    let getter = dylan-name(field.field-descriptor-proto-name, parent: message-name);
+    let number = field.field-descriptor-proto-number;
+    let wire-type = codec.codec-wire-type;
+    // An expression that reads one value from `in`.
+    let read-expr
+      = select (codec.codec-kind)
+          #"enum" =>
+            sformat("enum-value-or-unknown(%s, read-int32(in))", codec.codec-class);
+          #"message" =>
+            sformat("read-message(in, make(%s))", codec.codec-class);
+          otherwise =>
+            sformat("%s(in)", codec.codec-reader);
+        end;
+    // A function that reads one value from its argument, for packed fields.
+    let reader
+      = iff(codec.codec-kind == #"scalar",
+            codec.codec-reader,
+            sformat("method (in) %s end", read-expr));
+    code(gen, "    %d =>\n", number);
+    case
+      repeated-field?(field) & codec.codec-kind ~== #"message"
+        & codec.codec-wire-type ~= "$wire-type-len" =>
+        // Packable: accept both packed and unpacked encodings.
+        code(gen,
+             """
+                   if (wire-type == $wire-type-len)
+                     read-packed(in, %s, method (e) add-%s(msg, e) end);
+                   else
+                     check-wire-type(field-number, wire-type, %s);
+                     add-%s(msg, %s);
+                   end;
+                   #t;
+
+             """, reader, getter, wire-type, getter, read-expr);
+      repeated-field?(field) =>
+        code(gen,
+             """
+                   check-wire-type(field-number, wire-type, %s);
+                   add-%s(msg, %s);
+                   #t;
+
+             """, wire-type, getter, read-expr);
+      codec.codec-kind == #"message" =>
+        code(gen,
+             """
+                   check-wire-type(field-number, wire-type, %s);
+                   read-message(in, msg.%s | (msg.%s := make(%s)));
+                   #t;
+
+             """, wire-type, getter, getter, codec.codec-class);
+      codec.codec-kind == #"enum" & proto2? =>
+        // Closed enum: unknown values are treated as unknown fields.
+        code(gen,
+             """
+                   check-wire-type(field-number, wire-type, %s);
+                   let e = enum-value-to-enum(%s, read-int32(in));
+                   if (e)
+                     msg.%s := e;
+                     #t
+                   end;
+
+             """, wire-type, codec.codec-class, getter);
+      otherwise =>
+        code(gen,
+             """
+                   check-wire-type(field-number, wire-type, %s);
+                   msg.%s := %s;
+                   #t;
+
+             """, wire-type, getter, read-expr);
+    end case;
+  end for;
+  code(gen,
+       """
+           otherwise =>
+             #f;
+         end select
+       end method;
+
+
+       """);
+end function;

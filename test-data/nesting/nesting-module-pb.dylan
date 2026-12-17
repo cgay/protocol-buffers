@@ -3,6 +3,7 @@ Synopsis: Code generated for package "nesting" by pbgen.
 
 define module nesting
   use common-dylan;
+  use byte-vector, import: { <byte-vector> };
   use protocol-buffers-codegen-support;
   use google-protobuf;
 
@@ -10,18 +11,23 @@ define module nesting
     <person>,
     person-name,
     person-name-setter,
+    has-person-name?,
     person-phones,
     person-phones-setter,
     person-phone,
     person-phone-setter,
+    has-person-phone?,
     person-type,
     person-type-setter,
+    has-person-type?,
     add-person-phones,
     <person-phone-number>,
     person-phone-number-number,
     person-phone-number-number-setter,
+    has-person-phone-number-number?,
     person-phone-number-type,
     person-phone-number-type-setter,
+    has-person-phone-number-type?,
     <person-phone-number-phone-type>,
     $person-phone-number-phone-type-mobile,
     $person-phone-number-phone-type-home,

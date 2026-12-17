@@ -5,6 +5,8 @@ define library protocol-buffers
   use collections,
     import: { bit-vector };
   use common-dylan;
+  use dylan,
+    import: { dylan-extensions };
   use generic-arithmetic;
   use io;
   use strings;
