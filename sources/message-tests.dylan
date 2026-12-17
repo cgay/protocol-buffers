@@ -50,8 +50,7 @@ define test test-required-fields ()
 end test;
 
 define test test-copy-and-equality ()
-  remove-all-keys!($descriptors); // other tests parse descriptor.proto too.
-  let file = parse-file(test-data-file("descriptor.proto"));
+  let file = load-test-file("descriptor.proto");
   let copy = copy-message(file);
   assert-false(file == copy);
   assert-true(message=(file, copy));
@@ -68,7 +67,6 @@ end test;
 
 // Check the Dylan expressions generated for [default = ...] values.
 define test test-default-value-expressions ()
-  remove-all-keys!($descriptors);
   let stream = make(<string-stream>, direction: #"input", contents: #r"""
     syntax = "proto2";
     package dflt;
@@ -86,13 +84,16 @@ define test test-default-value-expressions ()
       optional int32 none = 10;
     }
     """);
-  let file = parse-file-stream(stream, "dflt.proto");
+  let pool = make(<descriptor-pool>);
+  let file = add-file(pool, parse-file-stream(stream, "dflt.proto"));
   let message = file.file-descriptor-proto-message-type[0];
   let fields = message.descriptor-proto-field;
   local method default-of (index)
           let field = fields[index];
           values(field.field-descriptor-proto-default-value,
-                 default-value-expression(file, message, field))
+                 dynamic-bind (*pool* = pool)
+                   default-value-expression(file, message, field)
+                 end)
         end;
   let (text, expr) = default-of(0);
   assert-equal("-45", text);
@@ -105,7 +106,10 @@ define test test-default-value-expressions ()
   assert-equal("%integer-default(\"18446744073709551615\")", expr);
   let (text, expr) = default-of(3);
   assert-equal("-inf", text);
-  assert-equal("as(<double-float>, (-1.0d0 / 0.0d0))", expr);
+  assert-equal("%double-default(\"-inf\")", expr);
+  let (text, expr) = default-of(4);
+  assert-equal("51.5", text);
+  assert-equal("as(<single-float>, %double-default(\"51.5\"))", expr);
   let (text, expr) = default-of(5);
   assert-equal("true", text);
   assert-equal("#t", expr);

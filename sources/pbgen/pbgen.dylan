@@ -38,7 +38,12 @@ define function main
       = make(<generator>,
              input-files: files,
              output-directory: out-dir,
-             library-name: get-option-value(parser, "library-name"));
+             library-name: get-option-value(parser, "library-name"),
+             import-path: begin
+                            // As protoc, default to the current directory.
+                            let dirs = get-option-value(parser, "proto-path");
+                            if (~dirs | empty?(dirs)) #["."] else dirs end
+                          end);
     generate-dylan-code(generator);
   exception (err :: <abort-command-error>)
     exit-application(1);
@@ -60,6 +65,13 @@ define function parse-arguments
            default: #f,
            help: "Name of generated library. If not provided, no library file"
              " is generated.");
+  let import-path
+    = make(<repeated-parameter-option>,
+           names: #("I", "proto-path"),
+           help: "Directory in which to search for imported .proto files. Input file"
+                   " names are relative to the first directory containing them."
+                   " Defaults to the current directory."
+                   " May be given more than once.");
   let input-files
     = make(<positional-option>,
            names: #("input-files"),
@@ -69,7 +81,7 @@ define function parse-arguments
   let parser
     = make(<command-line-parser>,
            help: "Generate Dylan code from .proto files.",
-           options: list(output-directory, library-name, input-files));
+           options: list(output-directory, library-name, import-path, input-files));
   parse-command-line(parser, application-arguments());
   parser
 end function;

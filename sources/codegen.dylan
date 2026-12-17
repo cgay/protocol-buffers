@@ -39,6 +39,10 @@ define class <generator> (<object>)
   constant slot generator-library-name :: false-or(<string>) = #f,
     init-keyword: library-name:;
 
+  // Directories to search for imported .proto files.
+  constant slot generator-import-path :: <seq> = #[],
+    init-keyword: import-path:;
+
   // Maps Dylan module names to sequences of exported names.
   constant slot exported-names :: <string-table>
     = make(<string-table>);
@@ -72,15 +76,24 @@ define function generate-dylan-code
     (gen :: <generator>)
  => (dylan-files :: <seq>, lid-file :: false-or(<file-locator>))
   let file-set = gen.generator-file-set;
-  for (file in gen.generator-input-files)
-    let (descriptor, comments-map) = parse-file(file);
-    add!(file-descriptor-set-file(file-set), descriptor);
-    // Copy descriptor-attached comments from parser to generator.
-    for (tokens :: <seq> keyed-by desc in comments-map)
-      gen.attached-comments[desc] := tokens;
+  let pool = make(<descriptor-pool>, import-path: gen.generator-import-path);
+  let inputs = map(curry(load-file-path, pool), gen.generator-input-files);
+  // Generate code for the input files in dependency order, so that the
+  // generated files can be listed in that order in the LID file.
+  let ordered = file-descriptor-set(pool, inputs, retain-options?: #t);
+  for (file in ordered.file-descriptor-set-file)
+    if (member?(file, inputs))
+      add!(file-descriptor-set-file(file-set), file);
     end;
   end;
-  let output-files :: <list> = emit-code(gen, file-set);
+  // Copy descriptor-attached comments from parser to generator.
+  for (tokens :: <seq> keyed-by desc in pool.pool-comments)
+    gen.attached-comments[desc] := tokens;
+  end;
+  let output-files :: <list>
+    = dynamic-bind (*pool* = pool)
+        emit-code(gen, file-set)
+      end;
   let library-name = gen.generator-library-name;
   let lid-file = #f;
   if (library-name)
@@ -152,16 +165,14 @@ define method emit-code
   // Output files must be returned in the order in which they should be added
   // to the Open Dylan project that contains the .spec file listing the .proto
   // inputs. Module files first, then the main generated code files.
-  let output-files = #();
-  for (file in file-set.file-descriptor-set-file)
-    let output-file = emit-code(gen, file);
-    output-files := pair(output-file, output-files);
-  end;
+  let code-files = map-as(<list>, curry(emit-code, gen), file-set.file-descriptor-set-file);
+  let module-files = make(<vector*>);
   for (names keyed-by module-name in gen.exported-names)
-    let output-file = emit-module-file(gen, module-name, names);
-    output-files := pair(output-file, output-files);
+    add!(module-files, emit-module-file(gen, module-name, names));
   end;
-  output-files
+  concat(as(<list>, sort(module-files,
+                         test: method (a, b) locator-name(a) < locator-name(b) end)),
+         code-files)
 end method;
 
 define function emit-module-file
@@ -192,6 +203,8 @@ end function;
 
 // The current file being processed, for looking up qualified names.
 define thread variable *file-descriptor-proto* :: false-or(<file-descriptor-proto>) = #f;
+// The pool holding the linked files, for looking up type names.
+define thread variable *pool* :: false-or(<descriptor-pool>) = #f;
 define thread variable *code-stream* :: false-or(<stream>) = #f;
 define thread variable *current-module* :: false-or(<string>) = #f;
 
@@ -381,7 +394,7 @@ define method emit-introspection-code
        """,
        function-name, camel-name, proto-name, dylan-class-name);
   // TODO: the rest of the message fields, e.g. nested types
-  for (field in message.descriptor-proto-field,
+  for (field in message.descriptor-proto-field | #[],
        i from 0)
     let field-name = field.field-descriptor-proto-name;
     let getter = dylan-name(field-name, parent: dylan-full-name);
@@ -422,7 +435,7 @@ define method emit-introspection-code
          field.field-descriptor-proto-name,
          field.field-descriptor-proto-number,
          label,
-         field.field-descriptor-proto-type,  // fixme
+         type-constant-name(field),
          field.field-descriptor-proto-type-name,
          field.field-descriptor-proto-extendee,
          field.field-descriptor-proto-default-value,
@@ -486,7 +499,7 @@ define method emit-code
   method ()
     if (unset-style?)
       let default = default-value-expression(file, message, field)
-                      | iff(field.field-descriptor-proto-type-name = "bool", "#f",
+                      | iff(field-type-name(field) = "bool", "#f",
                             pb-error("bug: no default for %s", getter));
       code(gen,
            """
@@ -575,7 +588,7 @@ define function unset-style-field?
  => (_ :: <bool>)
   field-has-presence?(file, message, field)
     & ~repeated-field?(field)
-    & (field.field-descriptor-proto-type-name = "bool"
+    & (field-type-name(field) = "bool"
          | (field.field-descriptor-proto-default-value & #t))
 end function;
 
@@ -586,7 +599,7 @@ define function default-value-expression
      field :: <field-descriptor-proto>)
  => (expression :: false-or(<string>))
   let text = field.field-descriptor-proto-default-value;
-  let type = field.field-descriptor-proto-type-name;
+  let type = field-type-name(field);
   text
     & select (type by \=)
         "int32", "int64", "uint32", "uint64", "sint32", "sint64",
@@ -595,21 +608,14 @@ define function default-value-expression
           iff(text.size < 16, text, sformat("%%integer-default(%=)", text));
         "bool" =>
           iff(text = "true", "#t", "#f");
-        "double", "float" =>
-          let expression
-            = select (text by \=)
-                "inf" => "(1.0d0 / 0.0d0)";
-                "-inf" => "(-1.0d0 / 0.0d0)";
-                "nan" => "(0.0d0 / 0.0d0)";
-                otherwise => text;
-              end;
-          sformat("as(%s, %s)",
-                  iff(type = "float", "<single-float>", "<double-float>"),
-                  expression);
+        "double" =>
+          sformat("%%double-default(%=)", text);
+        "float" =>
+          sformat("as(<single-float>, %%double-default(%=))", text);
         "string" =>
           dylan-string-literal(text);
         "bytes" =>
-          sformat("%%bytes-default(%s)", dylan-string-literal(text));
+          sformat("%%bytes-default(%s)", dylan-string-literal(c-unescape(text)));
         otherwise =>
           let descriptor = name-lookup(type, file, message);
           if (~instance?(descriptor, <enum-descriptor-proto>))
@@ -761,8 +767,8 @@ define function dylan-slot-type
      field :: <field-descriptor-proto>)
  => (dylan-type :: <string>, default :: <string>, base-type :: false-or(<string>))
   let label = field-descriptor-proto-label(field);
-  let camel-type = field-descriptor-proto-type-name(field);
-  let syntax = file-descriptor-proto-syntax(file);
+  let camel-type = field-type-name(field);
+  let syntax = file-syntax(file);
   let (type-name, default)
     = select (camel-type by \=)
         "double" => values("<double-float>", "0.0d0");
@@ -824,7 +830,7 @@ define function field-has-presence?
      field :: <field-descriptor-proto>)
  => (_ :: <bool>)
   ~repeated-field?(field)
-    & (file.file-descriptor-proto-syntax = "proto2"
+    & (file-syntax(file) = "proto2"
          | field.field-descriptor-proto-proto3-optional
          | field.field-descriptor-proto-oneof-index
          | message-type-field?(file, message, field))
@@ -834,7 +840,7 @@ define function message-type-field?
     (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
      field :: <field-descriptor-proto>)
  => (_ :: <bool>)
-  let type = field.field-descriptor-proto-type-name;
+  let type = field-type-name(field);
   ~scalar-type-name?(type)
     & instance?(name-lookup(type, file, message), <descriptor-proto>)
 end function;
@@ -865,80 +871,52 @@ end function;
 // root.
 define function full-dylan-class-name
     (descriptor :: <protocol-buffer-object>) => (name :: <string>)
-  iterate loop (desc = descriptor, names = #())
-    if (desc)
-      loop(desc.descriptor-parent,
-           pair(desc.descriptor-name, names))
-    else
-      let name = join(names, "-", key: dylan-name);
-      select (descriptor by instance?)
-        <descriptor-proto>,
-        <enum-descriptor-proto> =>
-          concat("<", name, ">");
-        otherwise =>
-          name;
-      end
-    end
+  let pool = *pool*;
+  let name = full-name(pool, descriptor);
+  let file = pool.pool-defining-file[descriptor];
+  let package = file.file-descriptor-proto-package;
+  // The Dylan name doesn't include the package, which maps to a module.
+  let local-name = iff(package, copy-seq(name, start: package.size + 1), name);
+  let dylan = join(split(local-name, '.'), "-", key: dylan-name);
+  select (descriptor by instance?)
+    <descriptor-proto>,
+    <enum-descriptor-proto> =>
+      concat("<", dylan, ">");
+    otherwise =>
+      dylan;
   end
 end function;
 
-// Given the (possibly qualified) name of a message or enum, find its Dylan
-// name by traversing the AST based on the components of its name to verify
-// that it refers to a valid object. A leading dot (.Foo.Bar.baz) is fully
-// qualified and the search starts with `file`. Otherwise the search is
-// relative and starts with `message` (where the reference occured) but also
-// with fall-back to `file`. Return the Dylan class name. If not found, signal
-// an error.
+// Find the descriptor for a fully qualified type name (".pkg.Msg"), as set
+// by the descriptor pool when it linked the file.
 define function name-lookup
-    (camel-type :: <string>, file :: <file-descriptor-proto>,
+    (type-name :: <string>, file :: <file-descriptor-proto>,
      message :: <descriptor-proto>)
  => (descriptor :: <protocol-buffer-object>)
-  let absolute? = camel-type[0] == '.';
-  let names = split(camel-type, '.', start: iff(absolute?, 1, 0));
-  if (absolute?)
-    lookup(camel-type, names, file)
-  else
-    lookup(camel-type, names, message)
-      | lookup(camel-type, names, file)
-  end
-  | pb-error("invalid name %=: object not found", camel-type)
+  find-descriptor(*pool*, type-name)
+    | pb-error("invalid name %=: object not found", type-name)
 end function;
 
-define function lookup
-    (orig :: <string>, names :: <seq>, root :: <protocol-buffer-object>)
- => (descriptor :: false-or(<protocol-buffer-object>))
-  iterate loop (i = 0, descriptor = root)
-    if (i >= names.size)
-      descriptor
-    else
-      let name = names[i];
-      // Look for name in descriptor's messages...
-      let messages = iff(instance?(descriptor, <file-descriptor-proto>),
-                         descriptor.file-descriptor-proto-message-type,
-                         descriptor.descriptor-proto-nested-type);
-      let pos
-        = messages & position(messages, name,
-                              test: method (name, msg)
-                                      descriptor-proto-name(msg) = name
-                                    end);
-      let message = pos & messages[pos];
-      if (message)
-        loop(i + 1, message)
-      else
-        // Current name component doesn't match a nested message at this depth
-        // so check for a matching enum.
-        let enums = iff(instance?(descriptor, <file-descriptor-proto>),
-                        descriptor.file-descriptor-proto-enum-type,
-                        descriptor.descriptor-proto-enum-type);
-        let pos
-          = enums & position(enums, name,
-                             test: method (name, enum)
-                                     enum-descriptor-proto-name(enum) = name
-                                   end);
-        pos & enums[pos]
+// The name of the Dylan constant for a field's FieldDescriptorProto.Type, or "#f".
+define function type-constant-name (field :: <field-descriptor-proto>) => (name :: <string>)
+  let type = field.field-descriptor-proto-type;
+  if (type)
+    concat("$", dylan-name(type.enum-value-name, parent: "field-descriptor-proto-type"))
+  else
+    "#f"
+  end
+end function;
+
+// The proto name of a field's type: a scalar type keyword such as "int32",
+// or the fully qualified name of a message or enum type.
+define function field-type-name (field :: <field-descriptor-proto>) => (name :: <string>)
+  field.field-descriptor-proto-type-name
+    | begin
+        let type = field.field-descriptor-proto-type;
+        let entry = find-element($scalar-types,
+                                 method (e) e.tail.head = type.enum-value end);
+        entry.head
       end
-    end if
-  end iterate
 end function;
 
 // Convert `camel` from CamelCase to kebob-case.
@@ -1033,7 +1011,7 @@ define function field-codec
     (file :: <file-descriptor-proto>, message :: <descriptor-proto>,
      field :: <field-descriptor-proto>)
  => (codec :: <field-codec>)
-  let type = field.field-descriptor-proto-type-name;
+  let type = field-type-name(field);
   select (type by \=)
     "int32", "int64", "uint32", "uint64", "sint32", "sint64", "bool" =>
       scalar-codec("$wire-type-varint", type);
@@ -1077,7 +1055,7 @@ define function packed-field?
         let options = field.field-descriptor-proto-options;
         let packed? = options & field-options-packed(options);
         // TODO: proto3 should honor an explicit [packed = false].
-        packed? | file.file-descriptor-proto-syntax = "proto3"
+        packed? | file-syntax(file) = "proto3"
       end
 end function;
 
@@ -1087,7 +1065,7 @@ end function;
 define function non-default-test
     (field :: <field-descriptor-proto>, codec :: <field-codec>, var :: <string>)
  => (code :: <string>)
-  select (field.field-descriptor-proto-type-name by \=)
+  select (field-type-name(field) by \=)
     "bool" => var;
     "string", "bytes" => sformat("~empty?(%s)", var);
     "double", "float" => sformat("~zero?(%s)", var);
@@ -1184,7 +1162,7 @@ define function emit-serialization-code
          select (field-number)
 
        """, class-name);
-  let proto2? = file.file-descriptor-proto-syntax = "proto2";
+  let proto2? = file-syntax(file) = "proto2";
   for (field in fields)
     let codec = field-codec(file, message, field);
     let getter = dylan-name(field.field-descriptor-proto-name, parent: message-name);

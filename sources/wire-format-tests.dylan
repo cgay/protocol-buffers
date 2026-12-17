@@ -192,8 +192,7 @@ end test;
 // Serialize the FileDescriptorProto for descriptor.proto, parse it back and
 // check that re-serializing gives the same bytes.
 define test test-round-trip-descriptor-proto ()
-  remove-all-keys!($descriptors); // other tests parse descriptor.proto too.
-  let file = parse-file(test-data-file("descriptor.proto"));
+  let file = load-test-file("descriptor.proto");
   let bytes1 = serialize-message(file);
   assert-true(bytes1.size > 1000);
   let file2 = parse-message(<file-descriptor-proto>, bytes1);

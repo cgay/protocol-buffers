@@ -13,7 +13,6 @@ Synopsis: Ad-hoc lexer for .proto Interface Definition Language
 
 define constant $syntax-proto2 = "proto2";
 define constant $syntax-proto3 = "proto3";
-define constant $syntax-editions = "editions";
 
 define class <token> (<object>)
   constant slot token-text   :: <string>, required-init-keyword: text:;
@@ -61,15 +60,14 @@ define class <identifier-token>    (<token>) end;
 define class <reserved-word-token> (<identifier-token>) end;
 define class <number-token>        (<token>) end;
 define class <string-token>        (<token>) end;
-define class <boolean-token>       (<token>) end;
+define class <boolean-token>       (<identifier-token>) end;
 define class <comment-token>       (<token>) end;
 define class <whitespace-token>    (<token>) end;
 
 
-// Why is "inf" in this list but not "nan"?
 define constant $reserved-words
   = #["bool", "bytes", "double", "enum", "extend", "extensions", "fixed32", "fixed64",
-      "float", "group", "import", "inf", "int32", "int64", "map", "max", "message",
+      "float", "group", "import", "int32", "int64", "map", "max", "message",
       "oneof", "option", "optional", "package", "public", "repeated", "required",
       "reserved", "returns", "rpc", "service", "sfixed32", "sfixed64", "sint32",
       "sint64", "stream", "string", "syntax", "to", "uint32", "uint64", "weak"];
@@ -122,9 +120,6 @@ define generic peek-char
 define generic consume-char
   (lex :: <lexer>) => (char :: false-or(<char>));
 
-define generic expect
-  (lex :: <lexer>, text :: <string>) => ();
-
 
 define class <lexer-error> (<protocol-buffer-error>) end;
 
@@ -151,17 +146,6 @@ define method consume-char (lex :: <lexer>) => (char :: false-or(<char>))
   end;
   ch
 end method;
-
-define method expect
-    (lex :: <lexer>, text :: <string>) => ()
-  for (c in text)
-    let p = peek-char(lex);
-    p | lex-error(lex, "end of stream encountered but was expecting %=", text);
-    c == p | lex-error(lex, "expected %= (part of %=) but got %=", c, text, p);
-    consume-char(lex);
-  end;
-end method;
-
 
 // Should probably get rid of this but I want the brevity during development.
 define inline function ord (c :: <char>) => (i :: <int>)
@@ -229,8 +213,15 @@ define function read-token-1
           token,
           read-token-1(lex));
     '/' =>
-      let token = read-comment(lex);
-      iff(lex.lexer-comments?, token, read-token-1(lex));
+      consume-char(lex);
+      let next = peek-char(lex);
+      if (next == '/' | next == '*')
+        let token = read-comment(lex);
+        iff(lex.lexer-comments?, token, read-token-1(lex))
+      else
+        // A lone slash is only valid in text format (Any type URLs).
+        make(<punctuation-token>, text: "/", value: '/')
+      end;
     '"', '\'' =>
       read-string-literal(lex);
     '=', '{', '}', '[', ']', '(', ')', '<', '>', ':', ';', ',' =>
@@ -248,12 +239,10 @@ define function read-token-1
       end;
     '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
       read-numeric-literal(lex, char, 1);
-    '-' =>
+    '-', '+' =>
+      // Signs are separate tokens; the parser applies them to numbers.
       consume-char(lex);
-      read-numeric-literal(lex, peek-char(lex), -1);
-    '+' =>
-      consume-char(lex);
-      read-numeric-literal(lex, peek-char(lex), 1);
+      make(<punctuation-token>, text: make(<string>, size: 1, fill: char), value: char);
     otherwise =>
       // According to the spec, identifiers must start with a letter, but
       // unit tests in Google's protobuf repo assume that leading
@@ -297,12 +286,9 @@ define function read-numeric-literal
     (lex :: <lexer>, char :: <char>, sign :: <int>, #key dot-seen?)
  => (token :: <token>)
   let text = make(<vector*>); // full text of token.
+  if (dot-seen?) add!(text, '.') end;
   let int = 0;
   let state = iff(dot-seen?, #"fraction", #"start");
-  let frac = 0;
-  let frac-length = 0;
-  let exp = 0;
-  let exp-sign = 1;
   local
     method token-terminator? (ch :: false-or(<char>))
       ~ch | member?(ch, " \n\r\t\f\<0B>/'\";,:=-+(){}[]<>") // do not include '.'
@@ -326,9 +312,10 @@ define function read-numeric-literal
     end,
     method float-token (ch) => (token :: <token>)
       token-terminator?(ch) | die(ch, "float");
+      let text = as(<string>, text);
       make(<number-token>,
-           text: as(<string>, text),
-           value: sign * (int + as(<double-float>, frac) / (10 ^ frac-length)) * (10.0d0 ^ (exp-sign * exp)))
+           text: text,
+           value: decimal-text-to-double(text, negative?: sign < 0))
     end,
     method process-char (ch :: false-or(<char>))
       select (state)
@@ -345,11 +332,6 @@ define function read-numeric-literal
             'e', 'E' =>
               calc-decimal-int();
               state := #"exponent";
-            'i' =>
-              expect(lex, "inf");
-              iff(negative?(sign),
-                  make(<number-token>, text: "-inf", value: -1.0d0 / 0.0d0),
-                  make(<number-token>, text: "-inf", value: 1.0d0 / 0.0d0));
             otherwise =>
               if (text[0] == '0')
                 octal-int-token()
@@ -361,8 +343,7 @@ define function read-numeric-literal
         #"fraction" =>
           select (ch)
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
-              inc!(frac-length);
-              frac := frac * 10 + (as(<int>, ch) - as(<int>, '0'));
+              #f;
             'e', 'E' =>
               state := #"exponent";
             otherwise =>
@@ -371,12 +352,10 @@ define function read-numeric-literal
         #"exponent" =>
           select (ch)
             '-' =>
-              exp-sign := -1;
               state := #"exponent-digits";
             '+' =>
               state := #"exponent-digits";
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
-              exp := exp * 10 + (as(<int>, ch) - as(<int>, '0'));
               state := #"exponent-digits";
             otherwise =>
               float-token(ch);
@@ -384,7 +363,7 @@ define function read-numeric-literal
         #"exponent-digits" =>
           select (ch)
             '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' =>
-              exp := exp * 10 + (as(<int>, ch) - as(<int>, '0'));
+              #f;
             otherwise =>
               float-token(ch);
           end;
@@ -434,7 +413,6 @@ define function read-identifier-or-reserved-word
   select (text by \=)
     "true"  => make(<boolean-token>, text: text, value: #t);
     "false" => make(<boolean-token>, text: text, value: #f);
-    "inf"   => make(<number-token>, text: text, value: 1.0d0 / 0.0d0);
     otherwise =>
       // TODO: reserved words ARE identifiers so really should have the same value type
       iff(reserved-word?(text),
@@ -445,7 +423,7 @@ end function;
 
 define function read-comment
     (lex :: <lexer>) => (token :: <comment-token>)
-  assert('/' == consume-char(lex));
+  // The first '/' has been consumed.
   let comment = make(<vector*>);
   add!(comment, '/');
   let ch = peek-char(lex)
@@ -494,26 +472,22 @@ define function read-string-literal
         let (ch, new-token-chars)
           = process-escape-sequence(lex, char, pair(char, token-chars));
         if (instance?(ch, <int>))
-          // *** Hack for unicode escapes: insert up to three byte characters.
-          // Almost certainly incorrect, but at least we can parse it. ***
-          let c3 = logand(ch, #xff);
-          let c2 = logand(ash>>(ch, 8), #xff);
-          let c1 = logand(ash>>(ch, 16), #xff);
-          if (c1 > 0)
-            string-chars := pair(chr(c1), string-chars);
+          // Unicode escape: store the code point's UTF-8 bytes.
+          let bytes = utf8-encode-code-point(lex, ch);
+          for (i from 0 below bytes.size - 1)
+            string-chars := pair(bytes[i], string-chars);
           end;
-          if (c1 > 0 | c2 > 0)
-            string-chars := pair(chr(c2), string-chars);
-          end;
-          ch := chr(c3);
+          ch := bytes[bytes.size - 1];
         end;
         loop(new-token-chars, pair(ch, string-chars), #f)
       end
     elseif (char == '\\')
       loop(pair(char, token-chars), string-chars, #t)
     elseif (char == delim)
+      let delim-string = make(<string>, size: 1, fill: delim);
       make(<string-token>,
-           text: as(<string>, reverse!(token-chars)),
+           // The text is the literal as written, including the quotes.
+           text: concat(delim-string, as(<string>, reverse!(token-chars)), delim-string),
            value: as(<string>, reverse!(string-chars)))
     elseif (char == '\0' | char == '\n')
       lex-error(lex, "invalid character %= in string literal", char)
@@ -546,8 +520,10 @@ define function process-escape-sequence
         code := code * 16 + hex-value(ch);
       end;
       values(chr(code), token-chars);
-    'u', 'U' =>
-      process-unicode-escape(lex, token-chars); // may return <int>
+    'u' =>
+      process-unicode-escape(lex, token-chars, 4); // returns an <int>
+    'U' =>
+      process-unicode-escape(lex, token-chars, 8); // returns an <int>
     'a' => values('\a', pair(char, token-chars));
     'b' => values('\b', pair(char, token-chars));
     'f' => values('\f', pair(char, token-chars));
@@ -558,6 +534,7 @@ define function process-escape-sequence
     '\\' => values('\\', pair(char, token-chars));
     '\'' => values('\'', pair(char, token-chars));
     '"' => values('"', pair(char, token-chars));
+    '?' => values('?', pair(char, token-chars));
     otherwise =>
       if (~octal-digit?(char))
         lex-error(lex, "unrecognized escape character in string literal: %=", char);
@@ -581,37 +558,47 @@ define function process-escape-sequence
   end select
 end function;
 
-// EBNF:
 // unicodeEscape = '\' "u" hexDigit hexDigit hexDigit hexDigit
-// unicodeLongEscape = '\' "U" ( "000" hexDigit hexDigit hexDigit hexDigit hexDigit |
-//                               "0010" hexDigit hexDigit hexDigit hexDigit
+// unicodeLongEscape = '\' "U" eight hex digits
 //
-// We return an int with the full unicode value and let the caller
-// pack it into a byte string. The \u has already been consumed.
+// Return the code point; the caller encodes it as UTF-8. The \u or \U has
+// already been consumed.
 define function process-unicode-escape
-    (lex :: <lexer>, token-chars :: <seq>)
- => (unicode :: <int>, token-chars :: <seq>)
-  local method consume-hex-char () => (c :: <char>)
-          let ch = peek-char(lex);
-          if (ch & ~hexadecimal-digit?(ch))
-            lex-error(lex, "invalid character in unicode escape: %=", ch);
-          end;
-          consume-char(lex);    // signal EOF if ch is #f
-          ch
-        end;
-  local method consume-hex-byte () => (i :: <int>)
-          let c1 = consume-hex-char();
-          let c2 = consume-hex-char();
-          token-chars := pair(c2, pair(c1, token-chars));
-          hex-value(c1) * 16 + hex-value(c2)
-        end;
-  let unicode :: <int>
-    = ash<<(consume-hex-byte(), 8) + consume-hex-byte();
-  values(if (unicode <= #x10)          // "\u000xxxxx" or "\u0010xxxx" case
-           let uni = ash<<(unicode, 8) + consume-hex-byte();
-           ash<<(uni, 8) + consume-hex-byte()
-         else                          // "\uxxxx" case
-           unicode
-         end,
-         token-chars)
+    (lex :: <lexer>, token-chars :: <seq>, digits :: <int>)
+ => (code-point :: <int>, token-chars :: <seq>)
+  let code = 0;
+  for (i from 0 below digits)
+    let ch = peek-char(lex);
+    if (~ch | ~hexadecimal-digit?(ch))
+      lex-error(lex, "invalid character in unicode escape: %=", ch);
+    end;
+    consume-char(lex);
+    token-chars := pair(ch, token-chars);
+    code := code * 16 + hex-value(ch);
+  end;
+  values(code, token-chars)
+end function;
+
+// Return the UTF-8 encoding of `code` as a sequence of byte characters.
+define function utf8-encode-code-point
+    (lex :: <lexer>, code :: <int>) => (bytes :: <seq>)
+  local method byte (n) chr(n) end;
+  case
+    code < #x80 =>
+      vector(byte(code));
+    code < #x800 =>
+      vector(byte(logior(#xC0, ash(code, -6))),
+             byte(logior(#x80, logand(code, #x3F))));
+    code < #x10000 =>
+      vector(byte(logior(#xE0, ash(code, -12))),
+             byte(logior(#x80, logand(ash(code, -6), #x3F))),
+             byte(logior(#x80, logand(code, #x3F))));
+    code <= #x10FFFF =>
+      vector(byte(logior(#xF0, ash(code, -18))),
+             byte(logior(#x80, logand(ash(code, -12), #x3F))),
+             byte(logior(#x80, logand(ash(code, -6), #x3F))),
+             byte(logior(#x80, logand(code, #x3F))));
+    otherwise =>
+      lex-error(lex, "invalid unicode code point in escape: %x", code);
+  end
 end function;

@@ -10,9 +10,12 @@ Files: library.dylan
        descriptor-pb.dylan
        descriptor-extras.dylan
        wire-format.dylan
+       float-text.dylan
        idl-lexer.dylan
        idl-parser.dylan
-       api.dylan
+       well-known-protos.dylan
+       descriptor-pool.dylan
+       options.dylan
        codegen.dylan
 Platforms: aarch64-darwin
            aarch64-linux

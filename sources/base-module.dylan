@@ -31,6 +31,7 @@ define module protocol-buffers-base-private
     %collect-missing-fields,
     %integer-default,
     %bytes-default,
+    %double-default,
     %write-known-fields,
     %read-known-field,
     <wire-output>,

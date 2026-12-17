@@ -75,13 +75,12 @@ end function;
 // it to text format and re-encode it, and check that protoc's bytes match
 // ours.
 define test test-protoc-reads-our-bytes (when: protoc-available?)
-  remove-all-keys!($descriptors); // other tests parse descriptor.proto too.
   let dir = test-temp-directory();
   let ours = file-locator(dir, "ours.binpb");
   let text = file-locator(dir, "ours.txtpb");
   let theirs = file-locator(dir, "theirs.binpb");
   let type = "google.protobuf.FileDescriptorProto";
-  let file = parse-file(test-data-file("descriptor.proto"));
+  let file = load-test-file("descriptor.proto");
   let our-bytes = serialize-message(file);
   write-file-bytes(ours, our-bytes);
   assert-equal(0, run-protoc("decode", type, ours, text), "protoc decodes our bytes");

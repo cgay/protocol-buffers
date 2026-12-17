@@ -29,7 +29,6 @@ end test;
 // compared to the current descriptor-pb.dylan. If the diffs are expected
 // the changes should be committed to make this test pass.
 define test test-codegen-descriptor-pb ()
-  remove-all-keys!($descriptors); // other tests parse descriptor.proto too.
   let tempdir = test-temp-directory();
   let gen = make(<generator>,
                  input-files: list(test-data-file("descriptor.proto")),
@@ -55,7 +54,7 @@ define test test-codegen-descriptor-pb ()
       // Ignore the generated comments, which vary depending on who generated
       // the file and when.
       ~find-substring(line, "//     Date: ")
-        & ~find-substring(line, "test-data/")
+        & ~find-substring(line, "//     Source: ")
     end,
     method diff (old, new)
       let old-lines = choose(comparable?, read-lines(old));

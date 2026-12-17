@@ -96,41 +96,38 @@ define test test-read-token-string-escapes ()
   check-equal("char escapes", read-value(#r"'\a\b\f\n\r\t\v\\\'" "\"'"), "\a\b\f\n\r\t\<b>\\\'\"");
   check-condition("invalid char escape Z", <lexer-error>, read-value(#r"'\Z'"));
 
-  // unicode (we just want to see the correct bytes in our byte string)
-  check-equal("unicode 4 chars",    read-value(#r"'a\u23FAz'"),     "a\<23>\<FA>z");
-  check-equal("unicode lead zero",  read-value(#r"'a\u00FFz'"),     "a\<FF>z");
-  check-equal("unicode trail zero", read-value(#r"'a\uFF00z'"),     "a\<FF>\<00>z");
-  check-equal("unicode mixed case", read-value(#r"'a\U000fabcdz'"), "a\<0F>\<AB>\<CD>z");
-  check-equal("unicode end string", read-value(#r"'a\UAAaa'"),      "a\<aa>\<aa>");
+  // unicode escapes are stored as UTF-8 bytes
+  check-equal("unicode 4 chars",    read-value(#r"'a\u23FAz'"),     "a\<E2>\<8F>\<BA>z");
+  check-equal("unicode one byte",   read-value(#r"'a\u0041z'"),     "aAz");
+  check-equal("unicode two bytes",  read-value(#r"'a\u00FFz'"),     "a\<C3>\<BF>z");
+  check-equal("unicode long",       read-value(#r"'a\U0001F600z'"), "a\<F0>\<9F>\<98>\<80>z");
   check-condition("invalid unicode one digit", <lexer-error>, read-value(#r"'\uAGGG'"));
   check-condition("invalid unicode two digits", <lexer-error>, read-value(#r"'\uA9'"));
   check-condition("invalid unicode three digits", <lexer-error>, read-value(#r"'\uA99G'"));
   check-condition("invalid unicode 000G", <lexer-error>, read-value(#r"'\u000G'"));
-  check-condition("invalid unicode 000bbbbG", <lexer-error>, read-value(#r"'\u000bbbbG'"));
-  check-condition("invalid unicode 0010aaaG", <lexer-error>, read-value(#r"'\u0010aaG'"));
+  check-condition("invalid long unicode", <lexer-error>, read-value(#r"'\U0010aaG'"));
+  check-condition("too large", <lexer-error>, read-value(#r"'\U00110000'"));
 end test;
 
 define test test-read-token-numeric-literals ()
   check-equal("numeric 0", read-value("0 "), 0);  // with whitespace
-  check-equal("numeric -0", read-value("-0"), 0); // at end of stream
-  check-equal("numeric +0", read-value("+0{"), 0); // with terminating punctuation
+  check-equal("numeric 0 at end", read-value("0"), 0); // at end of stream
+  check-equal("numeric 0 then punctuation", read-value("0{"), 0);
+  check-equal("signs are separate tokens", read-values("-1 +2"), #['-', 1, " ", '+', 2]);
 
   check-equal("numeric 1", read-value("1"), 1);
-  check-equal("numeric -1", read-value("-1"), -1);
-  check-equal("numeric +1", read-value("+1"), 1);
-
   check-equal("decimal 19", read-value("19"), 19);
   check-equal("decimal 1000", read-value("1000"), 1000);
-  //check-equal("decimal 19.", read-value("19."), 19); // TODO: is "19." a valid decimal integer?
+  check-equal("decimal 2^64-1", read-value("18446744073709551615"), $max-uint64);
 
   check-equal("octal 07", read-value("07"), 7);
   check-equal("octal 010", read-value("010"), 8);
-  check-equal("octal -021", read-value("-021"), -#o21);
   check-condition("bad octal 08", <lexer-error>, read-value("08"));
 
   check-equal("hex 0x0", read-value("0x0"), 0);
   check-equal("hex 0x1F", read-value("0x1f"), #x1f);
-  check-equal("hex -0xfade/extra", read-value("-0xfade"), -#xfade);
+  check-equal("hex 0xfade", read-value("0xfade"), #xfade);
+  check-equal("hex 2^64-1", read-value("0xFFFFFFFFFFFFFFFF"), $max-uint64);
   check-condition("bad hex 0xG", <lexer-error>, read-value("0xG"));
 
   check-equal("float leading dot",   read-value(".2"), 0.2d0);
@@ -143,16 +140,11 @@ define test test-read-token-numeric-literals ()
   check-equal("float negative exponent", read-value("0.2e-2"), 0.002d0);
   check-equal("float uppercase exponent", read-value("0.2E+2"), 20.0d0);
   check-equal("float no fraction exponent", read-value("1e6"), 1_000_000d0);
+  check-equal("float text kept", token-text(read-one("1.50e3")), "1.50e3");
 
-  // https://github.com/dylan-lang/opendylan/issues/877
-  //let nan = 0.0d0 / 0.0d0;
-  //check-equal("nan?", nan, read-value("nan"));
-
-  let inf+ = 1.0d0 / 0.0d0;
-  let inf- = -1.0d0 / 0.0d0;
-  check-equal("inf", inf+, read-value("inf"));
-  check-equal("+inf", inf+, read-value("+inf"));
-  check-equal("-inf", inf-, read-value("-inf"));
+  // inf and nan are identifiers; the parser interprets them.
+  check-instance?("inf", <identifier-token>, read-one("inf"));
+  check-instance?("nan", <identifier-token>, read-one("nan"));
 end test;
 
 define test test-read-identifier ()

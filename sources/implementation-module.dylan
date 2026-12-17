@@ -58,9 +58,6 @@ define module protocol-buffers-impl
     zigzag-encode-32,
     zigzag-encode-64,
 
-    // api.dylan
-    $descriptors,               // needs clearing between tests
-
     // Lexer (probably don't need most of these)
     <boolean-token>,
     <comment-token>,
@@ -82,23 +79,31 @@ define module protocol-buffers-impl
     // IDL parser
     $syntax-proto2,
     $syntax-proto3,
-    <parse-error>,
     <parser>,
-    attached-comments,
+    parser-attached-comments,
+    c-escape,
+    c-unescape,
     consume-token,
-    parse-field-options,
+    json-name,
+    map-entry-name,
     parse-file,
     parse-file-stream,
     parse-file-descriptor,
     parse-message-decl,
     parse-uninterpreted-option-name,
 
+    // Float text
+    decimal-text-to-double,
+    format-double-g,
+    simple-dtoa,
+    simple-ftoa,
+
     // Utilities
     camel-to-kebob,
     debug,
     default-value-expression,
+    *pool*,
     dylan-class-name,
     dylan-name,
-    parse-uninterpreted-option-name,
     token-comments;
 end module;

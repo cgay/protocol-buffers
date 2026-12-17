@@ -23,7 +23,7 @@ define test test-<file-descriptor-set>-introspection ()
                introspect("google.protobuf.FileDescriptorSet.file"));
   expect-equal("file",
                field.field-descriptor-proto-name);
-  expect-equal("FileDescriptorProto",
+  expect-equal(".google.protobuf.FileDescriptorProto",
                field.field-descriptor-proto-type-name);
   expect-equal($field-descriptor-proto-label-label-repeated,
                field.field-descriptor-proto-label);

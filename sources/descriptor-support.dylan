@@ -7,35 +7,6 @@ Synopsis: Support for the protobuf generated code. Base classes, introspection s
 // added to it unless absolutely necessary.
 define sealed abstract class <protocol-buffer-object> (<object>) end;
 
-// Tracking the parent descriptor makes it possible for the code generator to
-// determine the full Dylan name, which is based on the path from file level to
-// the message/enum definition. FileDescriptorSet has no parent.
-// FileDescriptorProto may or may not have a parent. Messages, enums, fields,
-// etc. always have a parent once the parser has finished with them.
-//
-// Parents are kept in a weak side table rather than in a slot on
-// <protocol-buffer-object> so that ordinary messages don't pay for a slot that
-// only the parser and code generator use.
-define constant $descriptor-parents :: <table> = make(<table>, weak: #"key");
-
-define function descriptor-parent
-    (descriptor :: <protocol-buffer-object>)
- => (parent :: false-or(<protocol-buffer-object>))
-  element($descriptor-parents, descriptor, default: #f)
-end function;
-
-define function descriptor-parent-setter
-    (parent :: false-or(<protocol-buffer-object>),
-     descriptor :: <protocol-buffer-object>)
- => (parent :: false-or(<protocol-buffer-object>))
-  if (parent)
-    $descriptor-parents[descriptor] := parent
-  else
-    remove-key!($descriptor-parents, descriptor);
-    parent
-  end
-end function;
-
 /* TODO:
 define class <protocol-buffer-package> (<protocol-buffer-object>)
   constant slot package-bindings = make(<string-table>);
@@ -278,6 +249,17 @@ define function %integer-default (text :: <string>) => (n :: <big-int>)
 end function;
 
 // Used by generated code for bytes [default = ...] values.
+define function %double-default (text :: <string>) => (d :: <double-float>)
+  let negative? = text[0] == '-';
+  let digits = iff(negative?, copy-seq(text, start: 1), text);
+  let d = select (digits by \=)
+            "inf" => $double-infinity;
+            "nan" => 0.0d0 / 0.0d0;
+            otherwise => decimal-text-to-double(digits);
+          end;
+  iff(negative?, negative(d), d)
+end function;
+
 define function %bytes-default (text :: <string>) => (bytes :: <byte-vector>)
   let bytes = make(<byte-vector>, size: text.size);
   copy-bytes(bytes, 0, text, 0, text.size);

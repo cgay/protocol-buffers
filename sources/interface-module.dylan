@@ -20,7 +20,19 @@ define module protocol-buffers
     <wire-format-error>,
 
     descriptor-name,
+
+    // Loading and linking .proto files
+    <descriptor-pool>,
+    <descriptor-error>,
+    <parse-error>,
+    add-file,
+    add-import-directory,
+    file-descriptor-set,
     find-descriptor,
+    load-file,
+    load-file-path,
+    pool-file-order,
+    pool-files,
 
     enum-name-to-enum,
     enum-name-to-value,
