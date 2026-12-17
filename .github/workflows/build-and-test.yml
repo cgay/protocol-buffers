@@ -17,6 +17,9 @@ jobs:
       - uses: dylan-lang/install-opendylan@v3
       - uses: actions/checkout@v4
 
+      - name: Install protoc (for interop tests)
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
       - name: Download dependencies
         run: deft update
 

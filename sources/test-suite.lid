@@ -9,4 +9,5 @@ Files: test-suite-library.dylan
        descriptor-support-tests.dylan
        descriptor-extras-tests.dylan
        api-tests.dylan
+       interop-tests.dylan
        test-suite-main.dylan

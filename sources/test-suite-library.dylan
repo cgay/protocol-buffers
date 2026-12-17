@@ -33,6 +33,8 @@ define module protocol-buffers-test-suite
               $minimum-integer => $minimum-big-int,
               <integer> => <big-int> };
   use locators;
+  use operating-system,
+    import: { environment-variable, run-application };
   use print;
   use standard-io;
   use streams;
