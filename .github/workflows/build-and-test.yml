@@ -26,5 +26,8 @@ jobs:
       - name: Build pbgen and pblex
         run: deft build pbgen pblex
 
+      - name: Build generated example library
+        run: deft build nesting
+
       - name: Run protocol-buffers-test-suite
         run: _build/bin/protocol-buffers-test-suite
