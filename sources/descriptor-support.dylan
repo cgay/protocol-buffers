@@ -2,22 +2,39 @@ Module: protocol-buffers-impl
 Synopsis: Support for the protobuf generated code. Base classes, introspection support, etc.
 
 
-// The root of the type hierarchy for generated code objects.
-define sealed abstract class <protocol-buffer-object> (<object>)
-  // Tracking the parent descriptor makes it possible for the code generator to
-  // determine the full Dylan name, which is based on the path from file level
-  // to the message/enum definition. FileDescriptorSet has no
-  // parent. FileDescriptorProto may or may not have a parent. Messages, enums,
-  // fields, etc. always have a parent.
-  //
-  // TODO: this was a mistake. Because the .proto AST is implemented with
-  // generated protobufs it was convenient to add this here, but this class is
-  // the parent of every single run-time protobuf instance so no slots should
-  // be added to it unless absolutely necessary.
-  //
-  slot descriptor-parent :: false-or(<protocol-buffer-object>) = #f,
-    init-keyword: parent:;
-end class;
+// The root of the type hierarchy for generated code objects.  This class is
+// the superclass of every run-time protobuf instance, so no slots should be
+// added to it unless absolutely necessary.
+define sealed abstract class <protocol-buffer-object> (<object>) end;
+
+// Tracking the parent descriptor makes it possible for the code generator to
+// determine the full Dylan name, which is based on the path from file level to
+// the message/enum definition. FileDescriptorSet has no parent.
+// FileDescriptorProto may or may not have a parent. Messages, enums, fields,
+// etc. always have a parent once the parser has finished with them.
+//
+// Parents are kept in a weak side table rather than in a slot on
+// <protocol-buffer-object> so that ordinary messages don't pay for a slot that
+// only the parser and code generator use.
+define constant $descriptor-parents :: <table> = make(<table>, weak: #"key");
+
+define function descriptor-parent
+    (descriptor :: <protocol-buffer-object>)
+ => (parent :: false-or(<protocol-buffer-object>))
+  element($descriptor-parents, descriptor, default: #f)
+end function;
+
+define function descriptor-parent-setter
+    (parent :: false-or(<protocol-buffer-object>),
+     descriptor :: <protocol-buffer-object>)
+ => (parent :: false-or(<protocol-buffer-object>))
+  if (parent)
+    $descriptor-parents[descriptor] := parent
+  else
+    remove-key!($descriptor-parents, descriptor);
+    parent
+  end
+end function;
 
 /* TODO:
 define class <protocol-buffer-package> (<protocol-buffer-object>)

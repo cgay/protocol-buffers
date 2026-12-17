@@ -105,8 +105,6 @@ define function decode-varint
     let byte :: <byte> = buf[index];
     high-bit-set? := logbit?(7, byte);
     varint := logior(varint, ash(logand(byte, 127), shift));
-    format-out("decode-varint: byte: %02X, high-bit?: %=, varint: %d, index: %d, shift: %d\n",
-               byte, high-bit-set?, varint, index, shift);
     inc!(index);
     inc!(shift, 7);
   end;
@@ -116,8 +114,6 @@ define function decode-varint
     let byte :: <byte> = buf[index];
     high-bit-set? := logbit?(7, byte);
     varint := big-logior(varint, big-ash(logand(byte, 127), shift));
-    format-out("decode-varint: byte: %02X, high-bit?: %=, varint: %d, index: %d, shift: %d\n",
-               byte, high-bit-set?, varint, index, shift);
     if (high-bit-set?)
       inc!(index);
       inc!(shift, 7);
@@ -127,12 +123,8 @@ define function decode-varint
         pb-error("decode-varint: high bit set on 10th byte");
       end;
       varint := big-logior(varint, big-ash(logand(byte, 127), shift));
-      format-out("decode-varint: byte: %02X, high-bit?: %=, varint: %d, index: %d, shift: %d\n",
-                 byte, high-bit-set?, varint, index, shift);
     end;
   end;
-  format-out("done\n");
-  force-out();
   values(varint, index)
 */
   values(0, 0)

@@ -22,7 +22,7 @@ define method condition-to-string
 end method;
 
 
-define variable *debug?* :: <bool> = #t;
+define variable *debug?* :: <bool> = #f;
 
 define function debug (format-string, #rest format-args) => ()
   if (*debug?*)
